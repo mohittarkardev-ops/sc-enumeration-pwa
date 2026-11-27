@@ -903,7 +903,7 @@ export const pullRemoteData = async (supabase) => {
         sync_status: 'synced',
         supabase_id: rh.id
       };
-      if (!existing || existing.updated_at !== mergedHh.updated_at || existing.status !== mergedHh.status) {
+      if (!existing || existing.updated_at !== mergedHh.updated_at || existing.status !== mergedHh.status || String(existing.village_section || '') !== mergedHh.village_section) {
         hhsToPut.push(mergedHh);
       }
       if (!existing) downloadedHhCount++;
@@ -1043,6 +1043,54 @@ export const deleteHouseholdRecord = async (localId) => {
   } catch (err) {
     console.error('परिवार हटाने में विफलता:', err);
     return { success: false, error: err.message };
+  }
+};
+
+/**
+ * 2C. TRANSFER HOUSEHOLDS TO ANOTHER DIVISION / SECTION
+ * Atomically moves one or more households to targetSectionId in local IndexedDB
+ * and queues cloud sync (plus triggers background sync when online).
+ */
+export const transferHouseholdsToSection = async (householdLocalIds, targetSectionId) => {
+  const ids = Array.isArray(householdLocalIds) ? householdLocalIds.filter(Boolean) : [householdLocalIds].filter(Boolean);
+  const target = String(targetSectionId || '').trim();
+  if (ids.length === 0 || !target) {
+    return { success: false, count: 0, error: 'अमान्य परिवार या लक्ष्य प्रभाग' };
+  }
+
+  try {
+    const nowIso = new Date().toISOString();
+    let movedCount = 0;
+
+    await db.transaction('rw', db.households, async () => {
+      const records = await db.households.bulkGet(ids);
+      const updates = [];
+      for (const hh of records) {
+        if (!hh) continue;
+        if (String(hh.village_section || '') === target) continue;
+        updates.push({
+          ...hh,
+          village_section: target,
+          sync_status: 'pending',
+          updated_at: nowIso
+        });
+      }
+      if (updates.length > 0) {
+        await db.households.bulkPut(updates);
+        movedCount = updates.length;
+      }
+    });
+
+    notifyDataUpdated();
+
+    if (movedCount > 0 && navigator.onLine) {
+      syncPendingData().catch((err) => console.warn('Division transfer sync notice:', err));
+    }
+
+    return { success: true, count: movedCount };
+  } catch (err) {
+    console.error('प्रभाग स्थानांतरण विफल:', err);
+    return { success: false, count: 0, error: err.message };
   }
 };
 

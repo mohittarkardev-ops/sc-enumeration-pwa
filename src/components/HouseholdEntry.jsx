@@ -58,6 +58,7 @@ export default function HouseholdEntry({
   const [censusHouseNo, setCensusHouseNo] = useState(settings?.last_census_house_no || '001');
   const [householdNo, setHouseholdNo] = useState(settings?.last_household_no || '001');
   const [householdType, setHouseholdType] = useState(1);
+  const [householdSection, setHouseholdSection] = useState(activeSection || '1');
   const [remarks, setRemarks] = useState('');
   const [status, setStatus] = useState('completed');
 
@@ -95,9 +96,23 @@ export default function HouseholdEntry({
   const loadedEditIdRef = useRef(null);
   const initializedNewNumbersRef = useRef(false);
 
-  // Active Section Name
-  const activeSectionObj = (settings?.sections || []).find((s) => s.id === activeSection);
-  const activeSectionName = activeSectionObj ? activeSectionObj.name : `सेक्शन ${activeSection}`;
+  // Active Section / Division Name & Available Divisions
+  const availableSections = (() => {
+    const list = (settings?.sections && settings.sections.length > 0)
+      ? [...settings.sections]
+      : [
+          { id: '1', name: 'सेक्शन 1' },
+          { id: '2', name: 'सेक्शन 2' },
+          { id: '3', name: 'सेक्शन 3' }
+        ];
+    const curId = String(householdSection || activeSection || '1');
+    if (curId && !list.some((s) => String(s.id) === curId)) {
+      list.push({ id: curId, name: curId.startsWith('सेक्शन') ? curId : `सेक्शन ${curId}` });
+    }
+    return list;
+  })();
+  const activeSectionObj = availableSections.find((s) => String(s.id) === String(householdSection || activeSection));
+  const activeSectionName = activeSectionObj ? activeSectionObj.name : `सेक्शन ${householdSection || activeSection}`;
 
   // 1. Load editing household ONLY when editingHousehold.local_id changes (never reset on background settings sync!)
   useEffect(() => {
@@ -111,6 +126,7 @@ export default function HouseholdEntry({
       setCensusHouseNo(editingHousehold.census_house_no);
       setHouseholdNo(editingHousehold.household_no);
       setHouseholdType(editingHousehold.household_type || 1);
+      setHouseholdSection(String(editingHousehold.village_section || activeSection || '1'));
       setRemarks(editingHousehold.remarks || '');
       setStatus(editingHousehold.status || 'completed');
 
@@ -133,8 +149,11 @@ export default function HouseholdEntry({
       setFeedbackMsg(`संशोधन हेतु परिवार क्रमांक ${editingHousehold.household_no} लोड किया गया।`);
     } else {
       loadedEditIdRef.current = null;
+      if (activeSection) {
+        setHouseholdSection(String(activeSection));
+      }
     }
-  }, [editingHousehold, editingMembers]);
+  }, [editingHousehold, editingMembers, activeSection]);
 
   // 2. Restore in-progress unsaved draft from IndexedDB on mount (protects against tab kill / reload)
   useEffect(() => {
@@ -403,7 +422,7 @@ export default function HouseholdEntry({
       tehsil_block: settings?.tehsil_block || 'मथुरा (Mathura)',
       ward_village_name: settings?.ward_village_name || 'अज्ञात ग्राम',
       enumeration_block_no: settings?.enumeration_block_no || '001',
-      village_section: (editingHousehold && editingHousehold.village_section) ? editingHousehold.village_section : activeSection,
+      village_section: String(householdSection || activeSection || '1'),
       building_no: cleanBuilding,
       census_house_no: cleanHouse,
       household_no: cleanHousehold,
@@ -505,7 +524,7 @@ export default function HouseholdEntry({
       tehsil_block: settings?.tehsil_block || 'मथुरा (Mathura)',
       ward_village_name: settings?.ward_village_name || 'अज्ञात ग्राम',
       enumeration_block_no: settings?.enumeration_block_no || '001',
-      village_section: (editingHousehold && editingHousehold.village_section) ? editingHousehold.village_section : activeSection,
+      village_section: String(householdSection || activeSection || '1'),
       building_no: cleanBuilding,
       census_house_no: cleanHouse,
       household_no: cleanHousehold,
@@ -730,14 +749,26 @@ export default function HouseholdEntry({
         <div className="space-y-3.5">
           {/* भाग 1: भवन, मकान एवं परिवार क्रमांक */}
           <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200/90 shadow-xs space-y-3.5">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5 flex-wrap gap-2">
               <h2 className="text-xs sm:text-sm font-serifHindi font-bold text-[#0B3B60] uppercase tracking-wide flex items-center gap-1.5">
                 <Home className="w-4 h-4 text-[#0B3B60]" />
                 <span>भाग 1: भवन, मकान एवं परिवार क्रमांक</span>
               </h2>
-              <span className="text-xs bg-slate-100 border border-slate-200 text-slate-700 px-2.5 py-0.5 rounded-lg font-bold font-mono">
-                {activeSectionName}
-              </span>
+              <div className="flex items-center gap-1.5">
+                <label className="text-[11px] font-bold text-slate-600">प्रभाग:</label>
+                <select
+                  value={String(householdSection || activeSection || '1')}
+                  onChange={(e) => setHouseholdSection(e.target.value)}
+                  className="text-xs bg-blue-50 border border-blue-200 text-[#0B3B60] px-2.5 py-1 rounded-lg font-extrabold focus:outline-none focus:ring-2 focus:ring-[#0B3B60]/20"
+                  title="इस परिवार का प्रभाग (Division) चुनें या बदलें"
+                >
+                  {availableSections.map((sec) => (
+                    <option key={sec.id} value={sec.id}>
+                      {sec.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             {/* Steppers */}

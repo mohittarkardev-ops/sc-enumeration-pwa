@@ -16,11 +16,16 @@ import {
   Phone,
   Layers,
   MapPin,
-  FileText
+  FileText,
+  ArrowRightLeft,
+  CheckSquare,
+  Square,
+  X,
+  Check
 } from 'lucide-react';
-import { db } from '../db/db';
+import { db, notifyDataUpdated } from '../db/db';
 import { exportAllDataToExcel } from '../utils/exportExcel';
-import { syncPendingData, deleteHouseholdRecord } from '../db/supabase';
+import { syncPendingData, deleteHouseholdRecord, transferHouseholdsToSection } from '../db/supabase';
 import CensusProformaView from './CensusProformaView';
 
 export default function HouseholdListView({ activeSection, onNewEntry, onEditHousehold }) {
@@ -36,6 +41,15 @@ export default function HouseholdListView({ activeSection, onNewEntry, onEditHou
   const [selectedProformaHh, setSelectedProformaHh] = useState(null);
   const [selectedProformaMembers, setSelectedProformaMembers] = useState([]);
   const [visibleLimit, setVisibleLimit] = useState(25);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [transferModal, setTransferModal] = useState({
+    isOpen: false,
+    households: [],
+    targetSectionId: '',
+    newDivisionName: '',
+    isTransferring: false
+  });
 
   // Load all households, members, and dynamic sections from IndexedDB in parallel
   const loadData = useCallback(async () => {
@@ -200,6 +214,115 @@ export default function HouseholdListView({ activeSection, onNewEntry, onEditHou
     return allHouseholds.filter((h) => matchesSection(h, secId)).length;
   };
 
+  const getSectionDisplayName = (secVal) => {
+    const secStr = String(secVal || '').trim();
+    const secObj = sectionsList.find((s) => String(s.id) === secStr || s.name === secStr);
+    if (secObj) return secObj.name;
+    return secStr.startsWith('सेक्शन') ? secStr : `सेक्शन ${secStr}`;
+  };
+
+  const openTransferModal = (targets) => {
+    const list = (targets || []).filter(Boolean);
+    if (list.length === 0) return;
+    const currentSet = new Set(list.map((h) => String(h.village_section || '')));
+    const suggested = sectionsList.find((s) => !currentSet.has(String(s.id))) || sectionsList[0];
+    setTransferModal({
+      isOpen: true,
+      households: list,
+      targetSectionId: suggested ? String(suggested.id) : '',
+      newDivisionName: '',
+      isTransferring: false
+    });
+  };
+
+  const toggleSelectHousehold = (localId) => {
+    setSelectedIds((prev) =>
+      prev.includes(localId) ? prev.filter((id) => id !== localId) : [...prev, localId]
+    );
+  };
+
+  const handleToggleSelectAllFiltered = () => {
+    const filteredIds = filteredHouseholds.map((h) => h.local_id);
+    const allSelected = filteredIds.length > 0 && filteredIds.every((id) => selectedIds.includes(id));
+    if (allSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !filteredIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
+    }
+  };
+
+  const handleConfirmTransfer = async () => {
+    if (transferModal.isTransferring || transferModal.households.length === 0) return;
+
+    const customName = transferModal.newDivisionName.trim();
+    let destId = transferModal.targetSectionId;
+    let destName = getSectionDisplayName(destId);
+
+    setTransferModal((prev) => ({ ...prev, isTransferring: true }));
+    try {
+      if (customName) {
+        const existingMatch = sectionsList.find(
+          (s) => s.name.toLowerCase() === customName.toLowerCase()
+        );
+        if (existingMatch) {
+          destId = String(existingMatch.id);
+          destName = existingMatch.name;
+        } else {
+          const settings = await db.settings.get('active_settings');
+          const curSections = settings?.sections && settings.sections.length > 0
+            ? [...settings.sections]
+            : [...sectionsList];
+          const newId = String(Date.now());
+          const updatedSections = [...curSections, { id: newId, name: customName }];
+          if (settings) {
+            const updatedSettings = { ...settings, sections: updatedSections };
+            await db.settings.put(updatedSettings);
+            notifyDataUpdated();
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('census_settings_updated', { detail: updatedSettings }));
+            }
+          }
+          destId = newId;
+          destName = customName;
+        }
+      }
+
+      if (!destId) {
+        alert('कृपया लक्ष्य प्रभाग चुनें या नया प्रभाग नाम लिखें।');
+        setTransferModal((prev) => ({ ...prev, isTransferring: false }));
+        return;
+      }
+
+      const idsToMove = transferModal.households.map((h) => h.local_id);
+      const res = await transferHouseholdsToSection(idsToMove, destId);
+
+      if (res.success) {
+        setTransferModal({
+          isOpen: false,
+          households: [],
+          targetSectionId: '',
+          newDivisionName: '',
+          isTransferring: false
+        });
+        setSelectedIds([]);
+        setSelectionMode(false);
+        await loadData();
+        setPullMsg(
+          res.count > 0
+            ? `✅ ${res.count} परिवार सफलतापूर्वक "${destName}" में स्थानांतरित हो गए।`
+            : `चयनित परिवार पहले से "${destName}" में हैं।`
+        );
+        setTimeout(() => setPullMsg(''), 5500);
+      } else {
+        alert('स्थानांतरण में त्रुटि: ' + (res.error || 'अज्ञात त्रुटि'));
+        setTransferModal((prev) => ({ ...prev, isTransferring: false }));
+      }
+    } catch (err) {
+      alert('स्थानांतरण विफल: ' + (err.message || err));
+      setTransferModal((prev) => ({ ...prev, isTransferring: false }));
+    }
+  };
+
   return (
     <div className="p-3 sm:p-4 max-w-2xl mx-auto space-y-3.5 pb-24 text-sm">
       
@@ -249,6 +372,24 @@ export default function HouseholdListView({ activeSection, onNewEntry, onEditHou
             >
               <Download className="w-4 h-4 text-amber-300" />
               <span className="hidden xs:inline">Excel</span>
+            </button>
+
+            {/* Bulk Division Transfer Mode Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                setSelectionMode((prev) => !prev);
+                setSelectedIds([]);
+              }}
+              title="एक या अधिक परिवारों को दूसरे प्रभाग (Division) में भेजें"
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-bold shadow-xs active:scale-95 transition-all min-h-[40px] border ${
+                selectionMode
+                  ? 'bg-amber-500 text-slate-950 border-amber-600'
+                  : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border-indigo-200'
+              }`}
+            >
+              <ArrowRightLeft className="w-4 h-4" />
+              <span>{selectionMode ? 'चयन बंद करें' : 'प्रभाग ट्रांसफर'}</span>
             </button>
 
             {/* Official Census Schedule Proforma PDF Button */}
@@ -370,6 +511,44 @@ export default function HouseholdListView({ activeSection, onNewEntry, onEditHou
             className="w-full pl-10 pr-3.5 py-2.5 border border-slate-300 rounded-xl text-sm sm:text-base font-medium bg-white focus:outline-none focus:ring-2 focus:ring-[#0B3B60]/20 focus:border-[#0B3B60]"
           />
         </div>
+
+        {/* Bulk Transfer Sticky Action Bar */}
+        {selectionMode && (
+          <div className="bg-indigo-50 border border-indigo-200 p-2.5 sm:p-3 rounded-xl flex items-center justify-between flex-wrap gap-2 shadow-2xs">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs sm:text-sm font-black text-indigo-950">
+                चयनित: {selectedIds.length} परिवार
+              </span>
+              <button
+                type="button"
+                onClick={handleToggleSelectAllFiltered}
+                className="px-2.5 py-1 bg-white hover:bg-indigo-100 border border-indigo-300 rounded-lg text-xs font-bold text-indigo-900"
+              >
+                {filteredHouseholds.length > 0 && filteredHouseholds.every((h) => selectedIds.includes(h.local_id))
+                  ? 'सभी हटाएँ'
+                  : `दिख रहे सभी चुनें (${filteredHouseholds.length})`}
+              </button>
+              {selectedIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds([])}
+                  className="px-2 py-1 text-xs font-bold text-slate-600 hover:text-black underline"
+                >
+                  साफ़ करें
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={selectedIds.length === 0}
+              onClick={() => openTransferModal(allHouseholds.filter((h) => selectedIds.includes(h.local_id)))}
+              className="px-3.5 py-1.5 bg-[#0B3B60] hover:bg-[#072F5F] disabled:opacity-45 text-white rounded-xl text-xs sm:text-sm font-bold flex items-center gap-1.5 shadow-sm active:scale-95 transition-all"
+            >
+              <ArrowRightLeft className="w-3.5 h-3.5 text-amber-300" />
+              <span>दूसरे प्रभाग में भेजें ({selectedIds.length})</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Household Records List */}
@@ -428,9 +607,11 @@ export default function HouseholdListView({ activeSection, onNewEntry, onEditHou
               >
                 {/* Main Summary Row */}
                 <div
-                  onClick={() => setExpandedHhId(isExpanded ? null : h.local_id)}
+                  onClick={() => selectionMode ? toggleSelectHousehold(h.local_id) : setExpandedHhId(isExpanded ? null : h.local_id)}
                   className={`p-3.5 sm:p-4 flex items-center justify-between cursor-pointer transition-colors gap-2 ${
-                    isDraft
+                    selectionMode && selectedIds.includes(h.local_id)
+                      ? 'bg-indigo-50/70'
+                      : isDraft
                       ? 'hover:bg-amber-100/30'
                       : isSelfEnumerated
                       ? 'hover:bg-purple-100/30'
@@ -438,6 +619,23 @@ export default function HouseholdListView({ activeSection, onNewEntry, onEditHou
                   }`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
+                    {selectionMode && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleSelectHousehold(h.local_id);
+                        }}
+                        className="text-[#0B3B60] shrink-0"
+                        title="स्थानांतरण हेतु चुनें"
+                      >
+                        {selectedIds.includes(h.local_id) ? (
+                          <CheckSquare className="w-5 h-5 text-[#0B3B60]" />
+                        ) : (
+                          <Square className="w-5 h-5 text-slate-400" />
+                        )}
+                      </button>
+                    )}
                     {/* Distinct Number Box */}
                     <div className={`w-16 h-12 px-1.5 rounded-xl border flex flex-col items-center justify-center shrink-0 shadow-inner ${
                       isDraft
@@ -510,6 +708,20 @@ export default function HouseholdListView({ activeSection, onNewEntry, onEditHou
                       )}
                     </div>
 
+                    {/* Quick Division Transfer */}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openTransferModal([h]);
+                      }}
+                      className="p-1.5 sm:px-2 sm:py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 text-xs font-bold flex items-center gap-1"
+                      title="इस परिवार को दूसरे प्रभाग में भेजें"
+                    >
+                      <ArrowRightLeft className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">प्रभाग</span>
+                    </button>
+
                     {/* Quick Edit */}
                     <button
                       type="button"
@@ -553,7 +765,19 @@ export default function HouseholdListView({ activeSection, onNewEntry, onEditHou
                         सदस्य सूची ({hhMembers.length})
                       </h4>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openTransferModal([h]);
+                          }}
+                          title="इस परिवार को दूसरे प्रभाग में स्थानांतरित करें"
+                          className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-950 text-xs sm:text-sm font-bold flex items-center gap-1 shadow-xs active:scale-95 transition-all min-h-[38px]"
+                        >
+                          <ArrowRightLeft className="w-3.5 h-3.5 text-indigo-700" />
+                          <span>प्रभाग बदलें</span>
+                        </button>
+
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
@@ -663,6 +887,129 @@ export default function HouseholdListView({ activeSection, onNewEntry, onEditHou
         household={selectedProformaHh}
         members={selectedProformaMembers}
       />
+
+      {/* Division Transfer Modal */}
+      {transferModal.isOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/75 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl border border-slate-200 overflow-hidden animate-fade-in">
+            <div className="h-1 w-full bg-gradient-to-r from-[#FF671F] via-[#FFFFFF] to-[#046A38]" />
+            <div className="bg-[#0B3B60] text-white px-4 py-3 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ArrowRightLeft className="w-5 h-5 text-amber-300" />
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold leading-tight">
+                    प्रभाग स्थानांतरण (Transfer Division)
+                  </h3>
+                  <p className="text-[11px] text-slate-200">
+                    {transferModal.households.length === 1
+                      ? `${transferModal.households[0].head_name || 'परिवार'} (प·${transferModal.households[0].household_no})`
+                      : `${transferModal.households.length} चयनित परिवार स्थानांतरित करें`}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTransferModal({ isOpen: false, households: [], targetSectionId: '', newDivisionName: '', isTransferring: false })}
+                className="p-1 rounded-lg hover:bg-white/15 text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3.5 max-h-[75vh] overflow-y-auto">
+              {transferModal.households.length === 1 && (
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs text-slate-700 flex items-center justify-between">
+                  <span>वर्तमान प्रभाग:</span>
+                  <strong className="text-[#0B3B60]">
+                    {getSectionDisplayName(transferModal.households[0].village_section)}
+                  </strong>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="block text-xs sm:text-sm font-bold text-slate-800">
+                  लक्ष्य प्रभाग (Destination Division) चुनें:
+                </label>
+                <div className="grid grid-cols-1 gap-1.5 max-h-56 overflow-y-auto pr-0.5">
+                  {sectionsList.map((sec) => {
+                    const isSelected = !transferModal.newDivisionName.trim() && String(transferModal.targetSectionId) === String(sec.id);
+                    const allAlreadyHere = transferModal.households.every((h) => matchesSection(h, sec.id));
+                    return (
+                      <button
+                        key={sec.id}
+                        type="button"
+                        onClick={() => setTransferModal((prev) => ({
+                          ...prev,
+                          targetSectionId: String(sec.id),
+                          newDivisionName: ''
+                        }))}
+                        className={`w-full px-3 py-2.5 rounded-xl border text-left flex items-center justify-between transition-all ${
+                          isSelected
+                            ? 'bg-[#0B3B60] text-white border-[#072F5F] shadow-sm'
+                            : 'bg-white hover:bg-slate-50 text-slate-800 border-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                            isSelected ? 'bg-amber-400 border-amber-300 text-slate-950' : 'border-slate-300'
+                          }`}>
+                            {isSelected && <Check className="w-3 h-3" />}
+                          </span>
+                          <span className="font-bold text-xs sm:text-sm truncate">{sec.name}</span>
+                          {allAlreadyHere && (
+                            <span className={`text-[10px] px-1.5 py-0.2 rounded font-bold ${
+                              isSelected ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
+                            }`}>
+                              वर्तमान
+                            </span>
+                          )}
+                        </div>
+                        <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                          isSelected ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+                        }`}>
+                          {getSectionCount(sec.id)} परिवार
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 space-y-1">
+                <label className="block text-xs font-bold text-slate-700">
+                  अथवा नया प्रभाग बनाकर भेजें (ऐच्छिक):
+                </label>
+                <input
+                  type="text"
+                  value={transferModal.newDivisionName}
+                  onChange={(e) => setTransferModal((prev) => ({ ...prev, newDivisionName: e.target.value }))}
+                  placeholder="नए प्रभाग का नाम लिखें (उदा. पूर्व मोहल्ला)"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs sm:text-sm font-semibold bg-white focus:outline-none focus:ring-2 focus:ring-[#0B3B60]/20 focus:border-[#0B3B60]"
+                />
+              </div>
+            </div>
+
+            <div className="bg-slate-50 border-t border-slate-200 px-4 py-3 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setTransferModal({ isOpen: false, households: [], targetSectionId: '', newDivisionName: '', isTransferring: false })}
+                className="px-4 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs sm:text-sm font-bold"
+              >
+                रद्द करें
+              </button>
+              <button
+                type="button"
+                disabled={transferModal.isTransferring || (!transferModal.targetSectionId && !transferModal.newDivisionName.trim())}
+                onClick={handleConfirmTransfer}
+                className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs sm:text-sm font-bold flex items-center gap-1.5 shadow-sm active:scale-95 transition-all"
+              >
+                <Check className="w-4 h-4" />
+                <span>{transferModal.isTransferring ? 'स्थानांतरित हो रहा है...' : 'स्थानांतरित करें'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
