@@ -24,11 +24,13 @@ import {
   sanitizeAlphanumeric, 
   validateMemberRecord,
   validatePassportNumber,
+  findDuplicateHouseholdMobile,
   formatDobInput,
   parseAndValidateDob
 } from '../utils/validation';
 import {
   RELATIONSHIP_CODES,
+  NATIONALITY_CODES,
   GENDER_CODES,
   MARITAL_STATUS_CODES,
   RELIGION_CODES,
@@ -154,6 +156,7 @@ export default function MemberModal({
     q33_children_born_last_year_female: 0,
     q33_children_born_last_year_male: 0,
     q34a_covid_vaccinated: 1,
+    q34b_covid_vaccine_place: 'मथुरा (Mathura), उत्तर प्रदेश (Uttar Pradesh)',
     q35_bank_accounts_count: 1,
     q36_mobile_number: '',
     q37_aadhaar_number: '',
@@ -888,8 +891,10 @@ export default function MemberModal({
 
       if (validation.errors.q1_name || validation.errors.q2_relationship || validation.errors.q3_gender || validation.errors.q4b_age || validation.errors.q6_age_at_marriage) {
         setActiveTab(0);
-      } else if (validation.errors.q10a_sc_st || validation.errors.q11_father_serial_no || validation.errors.q12_mother_serial_no) {
+      } else if (validation.errors.q10a_sc_st || validation.errors.q11_father_serial_no || validation.errors.q12_mother_serial_no || validation.errors.q13b_disability_types) {
         setActiveTab(1);
+      } else if (validation.errors.q24_seeking_work) {
+        setActiveTab(3);
       } else if (validation.errors.q31_children_ever_born || validation.errors.q32_children_surviving || validation.errors.q33_children_born_last_year) {
         setActiveTab(tabs.findIndex(t => t.id === 'fertility'));
       } else if (validation.errors.q36_mobile_number || validation.errors.q37_aadhaar_number || validation.errors.q38_voter_id_epic || validation.errors.q39_passport_number) {
@@ -990,6 +995,14 @@ export default function MemberModal({
       }
     } else {
       cleaned.q27_last_residence_details = '';
+    }
+
+    // Keep nationality & COVID-19 vaccine place clean
+    if (!cleaned.q8_nationality || !cleaned.q8_nationality.trim()) {
+      cleaned.q8_nationality = 'भारत';
+    }
+    if (Number(cleaned.q34a_covid_vaccinated) !== 1) {
+      cleaned.q34b_covid_vaccine_place = '';
     }
 
     if (cleaned.q26_birth_village) saveRecentVillage(cleaned.q26_birth_village);
@@ -1572,7 +1585,55 @@ export default function MemberModal({
                 </div>
               )}
 
-              {/* Q.8 & Q.9 धर्म */}
+              {/* Q.8 घोषित राष्ट्रीयता (36 आधिकारिक विकल्प) */}
+              <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 shadow-sm space-y-2">
+                <label className="block text-xs sm:text-sm font-bold text-slate-900">
+                  प्र. 8 घोषित राष्ट्रीयता <span className="text-red-600 font-bold">*</span>
+                </label>
+                {(() => {
+                  const curNat = formData.q8_nationality || 'भारत';
+                  const isKnownNat = curNat === 'भारत' || curNat === 'भारतीय' || NATIONALITY_CODES.includes(curNat);
+                  const selectVal = (curNat === 'भारतीय' || curNat === 'भारत')
+                    ? 'भारत'
+                    : (isKnownNat ? curNat : 'कोई अन्य देश (कृपया निर्दिष्ट करें)');
+                  return (
+                    <>
+                      <div className="relative">
+                        <select
+                          value={selectVal}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val === 'कोई अन्य देश (कृपया निर्दिष्ट करें)') {
+                              setFormData({ ...formData, q8_nationality: '' });
+                            } else {
+                              setFormData({ ...formData, q8_nationality: val });
+                            }
+                          }}
+                          className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl font-bold text-slate-800 bg-white appearance-none pr-8 text-sm sm:text-base focus:ring-2 focus:ring-[#0B3B60]/20 focus:border-[#0B3B60]"
+                        >
+                          {NATIONALITY_CODES.map((nat) => (
+                            <option key={nat} value={nat}>
+                              {nat === 'भारत' ? 'भारतीय (भारत)' : nat}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown className="w-4 h-4 text-slate-400 absolute right-3 top-3.5 pointer-events-none" />
+                      </div>
+                      {selectVal === 'कोई अन्य देश (कृपया निर्दिष्ट करें)' && (
+                        <input
+                          type="text"
+                          value={formData.q8_nationality || ''}
+                          onChange={(e) => setFormData({ ...formData, q8_nationality: sanitizeText(e.target.value) })}
+                          placeholder="देश का नाम निर्दिष्ट करें"
+                          className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white font-semibold"
+                        />
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+
+              {/* Q.9 धर्म */}
               <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 shadow-sm space-y-2">
                 <label className="block text-xs sm:text-sm font-bold text-slate-900">
                   प्र. 9 धर्म <span className="text-red-600 font-bold">*</span>
@@ -2497,7 +2558,7 @@ export default function MemberModal({
                         दिव्यांगता प्रकार की सूची (टैप करके चुनें या हटाएं):
                       </label>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {DISABILITY_CODES.map((d) => {
+                        {DISABILITY_CODES.filter((d) => !d.legacy || (formData.q13b_disability_types || []).includes(d.code)).map((d) => {
                           const currentList = formData.q13b_disability_types || [];
                           const rankIndex = currentList.indexOf(d.code);
                           const isSelected = rankIndex !== -1;
@@ -2569,6 +2630,12 @@ export default function MemberModal({
                         })}
                       </div>
                     </div>
+                    {errors.q13b_disability_types && (
+                      <p className="text-xs text-red-600 font-semibold flex items-center gap-1">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{errors.q13b_disability_types}</span>
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -2605,7 +2672,14 @@ export default function MemberModal({
                     <input
                       type="text"
                       value={formData.q14b_other_lang1 || ''}
-                      onChange={(e) => setFormData({ ...formData, q14b_other_lang1: sanitizeName(e.target.value) })}
+                      onChange={(e) => {
+                        const val = sanitizeName(e.target.value);
+                        setFormData((prev) => ({
+                          ...prev,
+                          q14b_other_lang1: val,
+                          q14c_other_lang2: val.trim() ? prev.q14c_other_lang2 : ''
+                        }));
+                      }}
                       placeholder="उदा. अंग्रेजी"
                       className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"
                     />
@@ -2617,10 +2691,15 @@ export default function MemberModal({
                     </label>
                     <input
                       type="text"
+                      disabled={!formData.q14b_other_lang1 || !formData.q14b_other_lang1.trim()}
                       value={formData.q14c_other_lang2 || ''}
                       onChange={(e) => setFormData({ ...formData, q14c_other_lang2: sanitizeName(e.target.value) })}
-                      placeholder="उदा. संस्कृत / उर्दू"
-                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"
+                      placeholder={formData.q14b_other_lang1?.trim() ? 'उदा. संस्कृत / उर्दू' : 'पहले भाषा 1 दर्ज करें'}
+                      className={`w-full px-3 py-2 border rounded-xl text-sm ${
+                        formData.q14b_other_lang1?.trim()
+                          ? 'border-slate-300 bg-white'
+                          : 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+                      }`}
                     />
                   </div>
                 </div>
@@ -2681,41 +2760,43 @@ export default function MemberModal({
                       </button>
                     </div>
 
-                    <div className="pt-2 border-t border-slate-100">
-                      <label className="block text-xs sm:text-sm font-bold text-slate-700 mb-1">
-                        प्र. 15(ख) डिजिटल साक्षर? (मोबाइल/कंप्यूटर संचालन)
-                      </label>
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setFormData({ ...formData, q15b_digital_literate: 1 })}
-                          className={`py-1.5 rounded-lg font-bold text-xs border ${
-                            formData.q15b_digital_literate === 1
-                              ? 'bg-[#0B3B60] text-white border-[#072F5F]'
-                              : 'bg-white text-slate-700 border-slate-200'
-                          }`}
-                        >
-                          1 - हाँ
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setFormData({ ...formData, q15b_digital_literate: 2 })}
-                          className={`py-1.5 rounded-lg font-bold text-xs border ${
-                            formData.q15b_digital_literate === 2
-                              ? 'bg-slate-700 text-white border-slate-800'
-                              : 'bg-white text-slate-700 border-slate-200'
-                          }`}
-                        >
-                          2 - नहीं
-                        </button>
+                    {formData.q15a_literacy === 1 && (
+                      <div className="pt-2 border-t border-slate-100">
+                        <label className="block text-xs sm:text-sm font-bold text-slate-700 mb-1">
+                          प्र. 15(ख) क्या डिजिटल रूप से साक्षर हैं? (मोबाइल/कंप्यूटर संचालन)
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setFormData({ ...formData, q15b_digital_literate: 1 })}
+                            className={`py-1.5 rounded-lg font-bold text-xs border ${
+                              formData.q15b_digital_literate === 1
+                                ? 'bg-[#0B3B60] text-white border-[#072F5F]'
+                                : 'bg-white text-slate-700 border-slate-200'
+                            }`}
+                          >
+                            1 - हाँ
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setFormData({ ...formData, q15b_digital_literate: 2 })}
+                            className={`py-1.5 rounded-lg font-bold text-xs border ${
+                              formData.q15b_digital_literate === 2
+                                ? 'bg-slate-700 text-white border-slate-800'
+                                : 'bg-white text-slate-700 border-slate-200'
+                            }`}
+                          >
+                            2 - नहीं
+                          </button>
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </div>
 
                   {/* Q.16 शिक्षा संस्थान */}
                   <div className="bg-white p-3.5 rounded-xl border border-slate-200/90 shadow-sm space-y-1">
                     <label className="block text-xs sm:text-sm font-bold text-slate-900">
-                      प्र. 16 शैक्षणिक संस्थान में शिक्षा की स्थिति
+                      प्र. 16 शैक्षणिक संस्थान में शिक्षा ग्रहण की स्थिति
                     </label>
                     <div className="relative">
                       <select
@@ -2723,11 +2804,20 @@ export default function MemberModal({
                         onChange={(e) => setFormData({ ...formData, q16_education_status: Number(e.target.value) })}
                         className="w-full px-3 py-2.5 border border-slate-300 rounded-xl font-bold text-slate-800 bg-white appearance-none pr-8 text-sm sm:text-base focus:ring-2 focus:ring-[#0B3B60]/20 focus:border-[#0B3B60]"
                       >
-                        {EDUCATION_STATUS_CODES.map((ed) => (
-                          <option key={ed.code} value={ed.code}>
-                            {ed.label}
-                          </option>
-                        ))}
+                        <optgroup label="अगर पढ़ते हैं (वर्तमान में अध्ययनरत)">
+                          {EDUCATION_STATUS_CODES.filter((ed) => ed.group === 'attending').map((ed) => (
+                            <option key={ed.code} value={ed.code}>
+                              {ed.label}
+                            </option>
+                          ))}
+                        </optgroup>
+                        <optgroup label="अगर नहीं पढ़ते हैं">
+                          {EDUCATION_STATUS_CODES.filter((ed) => ed.group === 'not_attending').map((ed) => (
+                            <option key={ed.code} value={ed.code}>
+                              {ed.label}
+                            </option>
+                          ))}
+                        </optgroup>
                       </select>
                       <ChevronDown className="w-4 h-4 text-slate-400 absolute right-2.5 top-2.5 pointer-events-none" />
                     </div>
@@ -3134,7 +3224,7 @@ export default function MemberModal({
                       {/* Q.24 काम की तलाश में या काम के लिए उपलब्ध */}
                       <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-1.5">
                         <label className="block text-xs sm:text-sm font-bold text-slate-900">
-                          प्र. 24 काम की तलाश में या काम के लिए उपलब्ध
+                          प्र. 24 काम की खोज में अथवा काम के लिए उपलब्ध <span className="text-red-600">*</span>
                         </label>
                         <div className="grid grid-cols-3 gap-1.5">
                           {[
@@ -3145,7 +3235,10 @@ export default function MemberModal({
                             <button
                               key={item.code}
                               type="button"
-                              onClick={() => setFormData({ ...formData, q24_seeking_work: item.code })}
+                              onClick={() => {
+                                setFormData({ ...formData, q24_seeking_work: item.code });
+                                if (errors.q24_seeking_work) setErrors((prev) => ({ ...prev, q24_seeking_work: undefined }));
+                              }}
                               className={`py-2 rounded-lg font-bold text-xs border transition-all ${
                                 formData.q24_seeking_work === item.code
                                   ? 'bg-[#0B3B60] text-white border-[#072F5F] shadow-xs'
@@ -3156,6 +3249,12 @@ export default function MemberModal({
                             </button>
                           ))}
                         </div>
+                        {errors.q24_seeking_work && (
+                          <p className="text-[11px] font-semibold text-red-600 flex items-center gap-1">
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                            <span>{errors.q24_seeking_work}</span>
+                          </p>
+                        )}
                       </div>
                     </div>
                   )}
@@ -3385,6 +3484,12 @@ export default function MemberModal({
                         ))}
                       </div>
                     </div>
+                    {errors.q13b_disability_types && (
+                      <p className="text-xs text-red-600 font-semibold flex items-center gap-1">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{errors.q13b_disability_types}</span>
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -3888,81 +3993,144 @@ export default function MemberModal({
           {activeTab === tabs.length - 1 && (
             <div className="space-y-3.5">
               {/* Q.34 कोविड टीका & Q.35 बैंक खाता */}
-              <div className="bg-white p-3.5 rounded-xl border border-slate-200/90 shadow-sm grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-xs sm:text-sm font-bold text-slate-900 mb-1">
-                    प्र. 34 कोविड-19 टीका
+              <div className="bg-white p-3.5 rounded-xl border border-slate-200/90 shadow-sm space-y-2.5">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-xs sm:text-sm font-bold text-slate-900 mb-1">
+                      प्र. 34(क) कोविड-19 टीकाकरण
+                    </label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setFormData((prev) => ({
+                          ...prev,
+                          q34a_covid_vaccinated: 1,
+                          q34b_covid_vaccine_place: prev.q34b_covid_vaccine_place || 'मथुरा (Mathura), उत्तर प्रदेश (Uttar Pradesh)'
+                        }))}
+                        className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold min-h-[42px] border ${
+                          formData.q34a_covid_vaccinated === 1
+                            ? 'bg-[#0B3B60] text-white border-[#072F5F]'
+                            : 'bg-white text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        1-हाँ
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFormData({ ...formData, q34a_covid_vaccinated: 2, q34b_covid_vaccine_place: '' })}
+                        className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold min-h-[42px] border ${
+                          formData.q34a_covid_vaccinated === 2
+                            ? 'bg-slate-700 text-white border-slate-800'
+                            : 'bg-white text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        2-नहीं
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs sm:text-sm font-bold text-slate-900 mb-1">
+                      प्र. 35 बैंक खाते (संख्या)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={formData.q35_bank_accounts_count}
+                      onChange={(e) => setFormData({ ...formData, q35_bank_accounts_count: sanitizeNumeric(e.target.value) })}
+                      className="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-sm sm:text-base font-bold bg-white"
+                    />
+                  </div>
+                </div>
+
+                {formData.q34a_covid_vaccinated === 1 && (
+                  <div className="pt-2 border-t border-slate-100">
+                    <label className="block text-xs font-bold text-slate-800 mb-1">
+                      प्र. 34(ख) कोविड टीकाकरण स्थान (राज्य व जिला / देश)
+                    </label>
+                    <input
+                      type="text"
+                      value={formData.q34b_covid_vaccine_place || ''}
+                      onChange={(e) => setFormData({ ...formData, q34b_covid_vaccine_place: sanitizeText(e.target.value) })}
+                      placeholder="उदा. मथुरा (Mathura), उत्तर प्रदेश (Uttar Pradesh)"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs sm:text-sm bg-white font-medium"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Q.36 मोबाइल नंबर */}
+              <div className="bg-white p-3.5 rounded-xl border border-slate-200/90 shadow-sm space-y-1.5">
+                <div className="flex items-center justify-between flex-wrap gap-1">
+                  <label className="block text-xs sm:text-sm font-bold text-slate-900">
+                    प्र. 36 मोबाइल नंबर (10 अंक)
                   </label>
-                  <div className="grid grid-cols-2 gap-1.5">
+                  <div className="flex items-center gap-2.5">
+                    {formData.serial_no > 1 && headMember?.q36_mobile_number && headMember.q36_mobile_number !== 'नहीं' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFormData((prev) => ({ ...prev, q36_mobile_number: headMember.q36_mobile_number }));
+                          if (errors.q36_mobile_number) setErrors((prev) => ({ ...prev, q36_mobile_number: undefined }));
+                        }}
+                        className="text-xs text-[#0B3B60] hover:text-blue-900 font-bold underline active:scale-95 transition-all"
+                      >
+                        मुखिया का नंबर भरें
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => setFormData({ ...formData, q34a_covid_vaccinated: 1 })}
-                      className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold min-h-[42px] border ${
-                        formData.q34a_covid_vaccinated === 1
-                          ? 'bg-[#0B3B60] text-white border-[#072F5F]'
-                          : 'bg-white text-slate-700 border-slate-200'
-                      }`}
+                      onClick={() => setFormData((prev) => ({
+                        ...prev,
+                        q36_mobile_number: prev.q36_mobile_number === 'नहीं' ? '' : 'नहीं'
+                      }))}
+                      className="text-xs text-slate-700 font-bold underline hover:text-black"
                     >
-                      1-हाँ
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFormData({ ...formData, q34a_covid_vaccinated: 2 })}
-                      className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold min-h-[42px] border ${
-                        formData.q34a_covid_vaccinated === 2
-                          ? 'bg-slate-700 text-white border-slate-800'
-                          : 'bg-white text-slate-700 border-slate-200'
-                      }`}
-                    >
-                      2-नहीं
+                      {formData.q36_mobile_number === 'नहीं' ? '+ मोबाइल नंबर दर्ज करें' : 'मोबाइल उपलब्ध नहीं'}
                     </button>
                   </div>
                 </div>
 
-                <div>
-                  <label className="block text-xs sm:text-sm font-bold text-slate-900 mb-1">
-                    प्र. 35 बैंक खाते (संख्या)
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={formData.q35_bank_accounts_count}
-                    onChange={(e) => setFormData({ ...formData, q35_bank_accounts_count: sanitizeNumeric(e.target.value) })}
-                    className="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-sm sm:text-base font-bold bg-white"
-                  />
-                </div>
-              </div>
-
-              {/* Q.36 मोबाइल नंबर */}
-              <div className="bg-white p-3.5 rounded-xl border border-slate-200/90 shadow-sm space-y-1">
-                <div className="flex items-center justify-between">
-                  <label className="block text-xs sm:text-sm font-bold text-slate-900">
-                    प्र. 36 मोबाइल नंबर (10 अंक)
-                  </label>
-                  {formData.serial_no > 1 && headMember?.q36_mobile_number && (
+                {formData.q36_mobile_number === 'नहीं' ? (
+                  <div className="flex items-center justify-between p-2.5 bg-slate-100 border border-slate-300 rounded-xl">
+                    <span className="text-xs font-bold text-slate-700">
+                      मोबाइल नंबर उपलब्ध नहीं है (<strong className="text-slate-900">'नहीं'</strong> दर्ज होगा)
+                    </span>
                     <button
                       type="button"
-                      onClick={() => {
-                        setFormData((prev) => ({ ...prev, q36_mobile_number: headMember.q36_mobile_number }));
-                        if (errors.q36_mobile_number) setErrors((prev) => ({ ...prev, q36_mobile_number: undefined }));
-                      }}
-                      className="text-xs text-[#0B3B60] hover:text-blue-900 font-bold underline active:scale-95 transition-all"
+                      onClick={() => setFormData((prev) => ({ ...prev, q36_mobile_number: '' }))}
+                      className="px-2.5 py-1 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-[#0B3B60]"
                     >
-                      मुखिया का नंबर भरें ({headMember.q36_mobile_number})
+                      + नंबर दर्ज करें
                     </button>
-                  )}
-                </div>
-                <input
-                  type="tel"
-                  inputMode="numeric"
-                  maxLength={10}
-                  value={formData.q36_mobile_number}
-                  onChange={(e) => handleMobileChange(e.target.value)}
-                  placeholder="10 अंकों का मोबाइल नंबर दर्ज करें"
-                  className={`w-full px-3 py-2 border rounded-lg text-sm font-mono tracking-wider font-bold bg-white focus:ring-2 focus:ring-[#0B3B60]/20 focus:border-[#0B3B60] ${
-                    errors.q36_mobile_number ? 'border-red-500 bg-red-50' : 'border-slate-300'
-                  }`}
-                />
+                  </div>
+                ) : (
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    value={formData.q36_mobile_number}
+                    onChange={(e) => handleMobileChange(e.target.value)}
+                    placeholder="10 अंकों का मोबाइल नंबर दर्ज करें"
+                    className={`w-full px-3 py-2 border rounded-lg text-sm font-mono tracking-wider font-bold bg-white focus:ring-2 focus:ring-[#0B3B60]/20 focus:border-[#0B3B60] ${
+                      errors.q36_mobile_number ? 'border-red-500 bg-red-50' : 'border-slate-300'
+                    }`}
+                  />
+                )}
+
+                {(() => {
+                  const dupMem = findDuplicateHouseholdMobile(formData.q36_mobile_number, householdMembers, formData.serial_no);
+                  if (!dupMem) return null;
+                  return (
+                    <div className="p-2 rounded-lg bg-amber-50 border border-amber-300 text-[11px] text-amber-900 font-semibold flex items-start gap-1.5">
+                      <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                      <span>
+                        सूचना: यह मोबाइल नंबर परिवार में पहले से <strong>क्र. {dupMem.serial_no} ({dupMem.q1_name})</strong> के साथ दर्ज है। आधिकारिक स्व-गणना पोर्टल (se.census.gov.in) पर प्रत्येक सदस्य के लिए अलग नंबर या 'नहीं' आवश्यक होता है।
+                      </span>
+                    </div>
+                  );
+                })()}
+
                 <p className="text-xs text-slate-500">
                   आधिकारिक निर्देश: प्रगणक द्वारा सत्यापन हेतु सक्रिय 10-अंकीय मोबाइल नंबर।
                 </p>

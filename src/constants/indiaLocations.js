@@ -155,6 +155,11 @@ export const STATE_DISTRICTS_MAP = {
     "बारां (Baran)",
     "बूंदी (Bundi)",
     "झालावाड़ (Jhalawar)",
+    "बालोतरा (Balotra)",
+    "ब्यावर (Beawar)",
+    "डीडवाना-कुचामन (Didwana-Kuchaman)",
+    "फलोदी (Phalodi)",
+    "सलूंबर (Salumbar)",
     "अन्य जिला (Other District)"
   ],
   "हरियाणा (Haryana)": [

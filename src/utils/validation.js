@@ -142,7 +142,7 @@ export const parseAndValidateDob = (dobString) => {
  * Validates Indian Mobile Number (10 digits starting with 6, 7, 8, or 9)
  */
 export const validateMobileNumber = (mobile) => {
-  if (!mobile || mobile.trim() === '') return { isValid: true }; // optional
+  if (!mobile || mobile.trim() === '' || mobile.trim() === 'नहीं' || mobile.trim() === 'उपलब्ध नहीं') return { isValid: true }; // optional
   const clean = mobile.replace(/\D/g, '');
   if (clean.length !== 10) {
     return { isValid: false, message: 'मोबाइल नंबर ठीक 10 अंकों का होना चाहिए' };
@@ -151,6 +151,19 @@ export const validateMobileNumber = (mobile) => {
     return { isValid: false, message: 'मान्य भारतीय मोबाइल नंबर 6, 7, 8 या 9 से शुरू होना चाहिए' };
   }
   return { isValid: true, cleanValue: clean };
+};
+
+/**
+ * Checks whether a 10-digit mobile number is already assigned to another household member
+ * (Official se.census.gov.in backend rejects duplicate mobile numbers within the same household)
+ */
+export const findDuplicateHouseholdMobile = (mobile, existingMembers = [], currentSerialNo = null) => {
+  if (!mobile || mobile === 'नहीं' || mobile === 'उपलब्ध नहीं') return null;
+  const clean = String(mobile).replace(/\D/g, '');
+  if (clean.length !== 10) return null;
+  return (existingMembers || []).find(
+    (m) => m.serial_no !== currentSerialNo && String(m.q36_mobile_number || '').replace(/\D/g, '') === clean
+  ) || null;
 };
 
 /**
@@ -350,6 +363,17 @@ export const validateMemberRecord = (member, existingMembers = [], currentIndex 
     if (age < 12 && totalBorn > 0) {
       errors.q31_children_ever_born = `आयु 12 वर्ष से कम होने पर संतान संख्या दर्ज नहीं हो सकती`;
     }
+  }
+
+  // Q.13 Disability type required when Yes (1)
+  if (Number(member.q13a_disabled) === 1 && (!Array.isArray(member.q13b_disability_types) || member.q13b_disability_types.length === 0)) {
+    errors.q13b_disability_types = 'दिव्यांगता "1 - हाँ" चुनने पर कम से कम 1 प्रकार (अधिकतम 3) चुनें';
+  }
+
+  // Q.24 Seeking / Available for work required for Non-worker & Marginal workers (age 7+)
+  const workCat = Number(member.q18_work_last_year);
+  if (age >= 7 && workCat >= 2 && ![1, 2, 3].includes(Number(member.q24_seeking_work))) {
+    errors.q24_seeking_work = 'कृपया प्र. 24 कार्य की खोज / उपलब्धता स्थिति चुनें';
   }
 
   // Identifiers validations

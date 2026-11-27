@@ -1,3 +1,5 @@
+import { RELATIONSHIP_CODES } from '../constants/censusCodes';
+
 /**
  * Smart Family Tree & Relational Cross-Referencing Engine
  * Handles automatic, intelligent resolution of:
@@ -302,7 +304,8 @@ export const getMemberDropdownOptions = (members = [], excludeSerialNo = null) =
   return members
     .filter((m) => m.serial_no !== excludeSerialNo)
     .map((m) => {
-      const relName = m.q2_relationship === 1 ? 'मुखिया' : m.q2_relationship === 2 ? 'पति/पत्नी' : m.q2_relationship === 3 ? 'बेटा/बेटी' : 'सदस्य';
+      const relObj = RELATIONSHIP_CODES.find((r) => r.code === Number(m.q2_relationship));
+      const relName = relObj ? relObj.label.replace(/^\d+\s*-\s*/, '').split(' (')[0] : 'सदस्य';
       const genderName = m.q3_gender === 1 ? 'पु.' : m.q3_gender === 2 ? 'महि.' : '';
       return {
         serial_no: m.serial_no,
@@ -314,7 +317,7 @@ export const getMemberDropdownOptions = (members = [], excludeSerialNo = null) =
 
 /**
  * Logically filters valid potential fathers for a member.
- * Eliminates self, females, younger relatives, etc.
+ * Eliminates self, females, younger relatives, and supports all 32 official relationship codes.
  */
 export const getPotentialFathers = (member, allMembers = []) => {
   if (!member || !Array.isArray(allMembers)) return [];
@@ -336,39 +339,53 @@ export const getPotentialFathers = (member, allMembers = []) => {
 
     const candRel = Number(candidate.q2_relationship || 0);
 
-    // 4. Head of household (मुखिया - 01): Father can ONLY be someone with code 12 (माता/पिता)
-    if (currentRel === 1) {
+    // 4. Head (01) or Brother/Sister of Head (13): Father can be Parents (12)
+    if (currentRel === 1 || currentRel === 13) {
       return candRel === 12;
     }
 
-    // 5. Brother/Sister of Head (भाई/बहन - 13): Father is Head's father (Code 12)
-    if (currentRel === 13) {
-      return candRel === 12;
+    // 5. Parents of Head (12): Father can be Paternal/Maternal Grandfather (18, 19)
+    if (currentRel === 12) {
+      return candRel === 18 || candRel === 19;
     }
 
-    // 6. Spouse of Head (पति/पत्नी - 02): Head's relative
+    // 6. Spouse of Head (02): Father can be In-laws (20, 22) or Other Relative (30)
     if (currentRel === 2) {
-      return candRel === 30;
+      return candRel === 20 || candRel === 22 || candRel === 30;
     }
 
-    // 7. Child of Head (बेटा/बेटी - 03): Father is male Head (01) or Head's husband (02)
+    // 7. Child of Head (03): Father is male Head (01) or Head's husband (02)
     if (currentRel === 3) {
-      return (candRel === 1 && Number(candidate.q3_gender) === 1) ||
-             (candRel === 2 && Number(candidate.q3_gender) === 1);
+      return (candRel === 1 || candRel === 2) && Number(candidate.q3_gender) === 1;
     }
 
-    // 8. Grandchild of Head (पोता/पोती - 06): Father is son of Head (03)
+    // 8. Son's child (06): Father is son of Head (03)
     if (currentRel === 6) {
       return candRel === 3 && Number(candidate.q3_gender) === 1;
     }
 
-    // 9. Daughter-in-law (बहू - 04): Biological father cannot be in-laws
-    if (currentRel === 4) {
+    // 9. Daughter's child (07): Father is Son-in-law (05)
+    if (currentRel === 7) {
+      return candRel === 5;
+    }
+
+    // 10. Nephew/Niece on brother's side (16): Father is Brother (13)
+    if (currentRel === 16) {
+      return candRel === 13;
+    }
+
+    // 11. Nephew/Niece on sister's side (17): Father is Sister's husband (15)
+    if (currentRel === 17) {
+      return candRel === 15;
+    }
+
+    // 12. Daughter-in-law (04) / Son-in-law (05): biological father is outside (or code 30)
+    if (currentRel === 4 || currentRel === 5) {
       return candRel === 30;
     }
 
-    // Exclude children and grandchildren
-    if ([3, 4, 6, 7].includes(candRel)) return false;
+    // Exclude descendants / junior generations
+    if ([3, 4, 5, 6, 7, 8, 9, 10, 11, 16, 17].includes(candRel)) return false;
 
     return true;
   });
@@ -397,39 +414,53 @@ export const getPotentialMothers = (member, allMembers = []) => {
 
     const candRel = Number(candidate.q2_relationship || 0);
 
-    // 4. Head of household (मुखिया - 01): Mother can ONLY be someone with code 12 (माता/पिता)
-    if (currentRel === 1) {
+    // 4. Head (01) or Brother/Sister of Head (13): Mother can be Parents (12)
+    if (currentRel === 1 || currentRel === 13) {
       return candRel === 12;
     }
 
-    // 5. Brother/Sister of Head (भाई/बहन - 13): Mother is Head's mother (Code 12)
-    if (currentRel === 13) {
-      return candRel === 12;
+    // 5. Parents of Head (12): Mother can be Paternal/Maternal Grandmother (18, 19)
+    if (currentRel === 12) {
+      return candRel === 18 || candRel === 19;
     }
 
-    // 6. Spouse of Head (पति/पत्नी - 02)
+    // 6. Spouse of Head (02): Mother can be In-laws (20, 22) or Other Relative (30)
     if (currentRel === 2) {
-      return candRel === 30;
+      return candRel === 20 || candRel === 22 || candRel === 30;
     }
 
-    // 7. Child of Head (बेटा/बेटी - 03): Mother is female Head (01) or Head's wife (02)
+    // 7. Child of Head (03): Mother is female Head (01) or Head's wife (02)
     if (currentRel === 3) {
-      return (candRel === 1 && Number(candidate.q3_gender) === 2) ||
-             (candRel === 2 && Number(candidate.q3_gender) === 2);
+      return (candRel === 1 || candRel === 2) && Number(candidate.q3_gender) === 2;
     }
 
-    // 8. Grandchild of Head (पोता/पोती - 06): Mother is daughter-in-law (04) or daughter (03)
+    // 8. Son's child (06): Mother is daughter-in-law (04)
     if (currentRel === 6) {
-      return candRel === 4 || (candRel === 3 && Number(candidate.q3_gender) === 2);
+      return candRel === 4;
     }
 
-    // 9. Daughter-in-law (बहू - 04)
-    if (currentRel === 4) {
+    // 9. Daughter's child (07): Mother is daughter (03)
+    if (currentRel === 7) {
+      return candRel === 3 && Number(candidate.q3_gender) === 2;
+    }
+
+    // 10. Nephew/Niece on brother's side (16): Mother is Brother's wife (14)
+    if (currentRel === 16) {
+      return candRel === 14;
+    }
+
+    // 11. Nephew/Niece on sister's side (17): Mother is Sister (13)
+    if (currentRel === 17) {
+      return candRel === 13;
+    }
+
+    // 12. Daughter-in-law (04) / Son-in-law (05): biological mother is outside (or code 30)
+    if (currentRel === 4 || currentRel === 5) {
       return candRel === 30;
     }
 
-    // Exclude children and grandchildren
-    if ([3, 4, 6, 7].includes(candRel)) return false;
+    // Exclude descendants / junior generations
+    if ([3, 4, 5, 6, 7, 8, 9, 10, 11, 16, 17].includes(candRel)) return false;
 
     return true;
   });

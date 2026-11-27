@@ -263,8 +263,8 @@ export default function QuickMemberModal({
       q14a_mother_tongue: serialNo === 1 ? motherTongue : (existingMember?.q14a_mother_tongue || head?.q14a_mother_tongue || 'हिन्दी'),
       q30_permanent_address_same: !scannedAddress,
       q30_permanent_address: scannedAddress || existingMember?.q30_permanent_address || head?.q30_permanent_address || '',
-      q35_bank_accounts_count: existingMember?.q35_bank_accounts_count || 1,
-      q36_mobile_number: existingMember?.q36_mobile_number || (serialNo === 1 ? '' : head?.q36_mobile_number || ''),
+      q35_bank_accounts_count: existingMember?.q35_bank_accounts_count ?? 1,
+      q36_mobile_number: existingMember?.q36_mobile_number || '',
       q37_aadhaar_number: cleanAadhaar
     };
 
