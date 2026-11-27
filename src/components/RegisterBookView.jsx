@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, memo } from 'react';
 import { 
   ArrowLeft, 
   Printer, 
@@ -23,6 +23,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { db } from '../db/db';
+import { syncPendingData } from '../db/supabase';
 import {
   RELATIONSHIP_CODES,
   GENDER_CODES,
@@ -93,7 +94,7 @@ function DateBoxes({ dobString }) {
 /**
  * Single Official Household Schedule (Side A or Side B) - Full Continuous Family Serialization
  */
-function HouseholdProformaSheet({
+const HouseholdProformaSheet = memo(function HouseholdProformaSheet({
   household,
   members = [],
   settings,
@@ -417,7 +418,12 @@ function HouseholdProformaSheet({
                           <span className="truncate block max-w-[85px] font-bold mx-auto">{m.q11_father_name || '—'}</span>
                           {m.q11_father_name && (
                             <span className="text-[8px] text-slate-500 block">
-                              {m.q11_father_alive ? 'जीवित' : 'दिवंगत'}
+                              {m.q11_father_alive === true ? 'जीवित' : m.q11_father_alive === false ? 'दिवंगत' : '—'}
+                            </span>
+                          )}
+                          {(m.q11_father_birth_village || m.q11_father_birthplace) && (
+                            <span className="text-[7.5px] text-slate-600 truncate block max-w-[85px] mx-auto" title={m.q11_father_birthplace || m.q11_father_birth_village}>
+                              {m.q11_father_birth_village || m.q11_father_birthplace}
                             </span>
                           )}
                         </div>
@@ -436,7 +442,12 @@ function HouseholdProformaSheet({
                           <span className="truncate block max-w-[85px] font-bold mx-auto">{m.q12_mother_name || '—'}</span>
                           {m.q12_mother_name && (
                             <span className="text-[8px] text-slate-500 block">
-                              {m.q12_mother_alive ? 'जीवित' : 'दिवंगत'}
+                              {m.q12_mother_alive === true ? 'जीवित' : m.q12_mother_alive === false ? 'दिवंगत' : '—'}
+                            </span>
+                          )}
+                          {(m.q12_mother_birth_village || m.q12_mother_birthplace) && (
+                            <span className="text-[7.5px] text-slate-600 truncate block max-w-[85px] mx-auto" title={m.q12_mother_birthplace || m.q12_mother_birth_village}>
+                              {m.q12_mother_birth_village || m.q12_mother_birthplace}
                             </span>
                           )}
                         </div>
@@ -497,7 +508,7 @@ function HouseholdProformaSheet({
                       {Number(m.q17a_highest_education) >= 11 && (
                         <div className="flex items-center justify-center gap-1 mt-0.5">
                           <span className="text-[8.5px]">ख:</span>
-                          <SingleBox value={m.q17b_subject} />
+                          <DigitBoxes value={m.q17b_subject} count={2} />
                         </div>
                       )}
                     </td>
@@ -682,7 +693,7 @@ function HouseholdProformaSheet({
 
                     {/* Q.29 Duration */}
                     <td className="border-r border-slate-700 p-1">
-                      <DigitBoxes value={m.q29_residence_duration_years || '00'} count={2} />
+                      <DigitBoxes value={m.q29_residence_duration_years ?? '00'} count={2} />
                     </td>
 
                     {/* Q.30 Permanent Address */}
@@ -721,7 +732,7 @@ function HouseholdProformaSheet({
 
                     {/* Q.35 Bank */}
                     <td className="border-r border-slate-700 p-1">
-                      <SingleBox value={m.q35_bank_accounts_count || 1} />
+                      <SingleBox value={m.q35_bank_accounts_count ?? 1} />
                     </td>
 
                     {/* Q.36 Mobile */}
@@ -780,7 +791,7 @@ function HouseholdProformaSheet({
       </div>
     </div>
   );
-}
+});
 
 /**
  * ══════════════════════════════════════════════════════════════════════
@@ -799,6 +810,7 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
   const [viewSide, setViewSide] = useState('BOTH'); // 'A', 'B', or 'BOTH'
   const [viewMode, setViewMode] = useState('all'); // 'all' (continuous scroll) or 'book' (single family book)
   const [activeBookIndex, setActiveBookIndex] = useState(0);
+  const [visibleCount, setVisibleCount] = useState(15); // Progressive rendering for instant first paint
 
   // Secure Share Link Modal states
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
@@ -842,8 +854,14 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
         updated_at: new Date().toISOString()
       };
       await db.settings.put(updated);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('census_settings_updated', { detail: updated }));
+      }
+      if (navigator.onLine) {
+        syncPendingData().catch((err) => console.warn('Slug sync notice:', err));
+      }
       setShareSlug(cleaned);
-      setSlugSavedMsg('सुरक्षा स्लग सफलतापूर्वक अपडेट किया गया! ✓');
+      setSlugSavedMsg('सुरक्षा स्लग सफलतापूर्वक अपडेट व क्लाउड पर सुरक्षित किया गया! ✓');
       setTimeout(() => setSlugSavedMsg(''), 3000);
     } catch (err) {
       console.error('Failed to save register slug:', err);
@@ -856,10 +874,14 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
     const load = async () => {
       setLoading(true);
       try {
-        const activeSettings = settings || (await db.settings.get('active_settings'));
-        if (activeSettings?.sections) setSectionsList(activeSettings.sections || []);
+        const [fetchedSettings, hhs, allMembers] = await Promise.all([
+          settings ? Promise.resolve(settings) : db.settings.get('active_settings'),
+          db.households.toArray(),
+          db.members.toArray()
+        ]);
 
-        let hhs = await db.households.toArray();
+        if (fetchedSettings?.sections) setSectionsList(fetchedSettings.sections || []);
+
         // Sort strictly by building_no -> census_house_no -> household_no
         hhs.sort((a, b) => {
           const ba = String(a.building_no || '').padStart(5, '0');
@@ -875,8 +897,7 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
 
         setHouseholds(hhs);
 
-        // Load all members and group by household_local_id
-        const allMembers = await db.members.toArray();
+        // Group all members by household_local_id in O(M)
         const map = {};
         for (const m of allMembers) {
           const hhId = m.household_local_id;
@@ -903,38 +924,55 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
     return () => window.removeEventListener('census_data_updated', load);
   }, [settings]);
 
-  // Filter households with bilingual search (searches Hindi and English seamlessly)
-  const filtered = households.filter((h) => {
+  // Filter households with bilingual search (memoized for lag-free typing & filtering)
+  const filtered = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
-    if (!q) {
-      return selectedSection === 'all' || String(h.village_section) === selectedSection;
-    }
-    const qHindi = transliterateEnglishToHindi(q);
-    const matchesSearch =
-      (h.head_name && (h.head_name.toLowerCase().includes(q) || (qHindi && h.head_name.includes(qHindi)))) ||
-      String(h.building_no).includes(q) ||
-      String(h.census_house_no).includes(q) ||
-      String(h.household_no).includes(q) ||
-      (h.se_id && h.se_id.toLowerCase().includes(q)) ||
-      (membersMap[h.local_id] || []).some((m) => {
-        if (!m.q1_name) return false;
-        const nLow = m.q1_name.toLowerCase();
-        const nHindi = transliterateEnglishToHindi(m.q1_name);
-        return nLow.includes(q) || nHindi.includes(q) || (qHindi && (nLow.includes(qHindi) || nHindi.includes(qHindi)));
-      });
+    const qHindi = q ? transliterateEnglishToHindi(q) : '';
+    return households.filter((h) => {
+      if (selectedSection !== 'all' && String(h.village_section) !== selectedSection) return false;
+      if (!q) return true;
+      return (
+        (h.head_name && (h.head_name.toLowerCase().includes(q) || (qHindi && h.head_name.includes(qHindi)))) ||
+        String(h.building_no).includes(q) ||
+        String(h.census_house_no).includes(q) ||
+        String(h.household_no).includes(q) ||
+        (h.se_id && h.se_id.toLowerCase().includes(q)) ||
+        (membersMap[h.local_id] || []).some((m) => {
+          if (!m.q1_name) return false;
+          const nLow = m.q1_name.toLowerCase();
+          const nHindi = transliterateEnglishToHindi(m.q1_name);
+          return nLow.includes(q) || nHindi.includes(q) || (qHindi && (nLow.includes(qHindi) || nHindi.includes(qHindi)));
+        })
+      );
+    });
+  }, [households, membersMap, searchQuery, selectedSection]);
 
-    const matchesSection =
-      selectedSection === 'all' || String(h.village_section) === selectedSection;
+  const totalMembersCount = useMemo(() => {
+    return filtered.reduce((acc, h) => acc + (membersMap[h.local_id]?.length || h.total_members || 0), 0);
+  }, [filtered, membersMap]);
 
-    return matchesSearch && matchesSection;
-  });
+  // Reset visible slice when filter changes
+  useEffect(() => {
+    setVisibleCount(15);
+    setActiveBookIndex(0);
+  }, [searchQuery, selectedSection]);
 
-  const totalMembersCount = filtered.reduce((acc, h) => {
-    return acc + (membersMap[h.local_id]?.length || h.total_members || 0);
-  }, 0);
+  // Ensure all schedules expand before browser print (Ctrl+P or Print button)
+  useEffect(() => {
+    const expandAllForPrint = () => {
+      setVisibleCount((prev) => Math.max(prev, filtered.length));
+    };
+    window.addEventListener('beforeprint', expandAllForPrint);
+    return () => window.removeEventListener('beforeprint', expandAllForPrint);
+  }, [filtered.length]);
 
   const handlePrint = () => {
-    window.print();
+    if (visibleCount < filtered.length) {
+      setVisibleCount(filtered.length);
+      setTimeout(() => window.print(), 120);
+    } else {
+      window.print();
+    }
   };
 
   return (
@@ -1188,9 +1226,9 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
             })()}
           </div>
         ) : (
-          /* Continuous Register Mode: Show all filtered families in complete continuity */
+          /* Continuous Register Mode: Progressive render for instant speed; expands all for print */
           <div className="space-y-6">
-            {filtered.map((h, hIdx) => {
+            {(searchQuery.trim() ? filtered : filtered.slice(0, visibleCount)).map((h, hIdx) => {
               const mems = membersMap[h.local_id] || [];
 
               return (
@@ -1241,6 +1279,25 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
                 </div>
               );
             })}
+
+            {!searchQuery.trim() && visibleCount < filtered.length && (
+              <div className="max-w-[1280px] mx-auto flex items-center justify-center gap-3 py-4 print:hidden">
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount((prev) => Math.min(filtered.length, prev + 20))}
+                  className="px-5 py-2.5 bg-[#0B3B60] hover:bg-[#072F5F] text-white rounded-xl text-xs sm:text-sm font-black shadow-md active:scale-95 transition-all"
+                >
+                  अगले 20 परिवार लोड करें ({visibleCount} / {filtered.length} दिख रहे)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount(filtered.length)}
+                  className="px-4 py-2.5 bg-white hover:bg-slate-100 text-[#0B3B60] border border-slate-300 rounded-xl text-xs sm:text-sm font-black shadow-xs active:scale-95 transition-all"
+                >
+                  सभी ({filtered.length}) एक साथ दिखाएँ
+                </button>
+              </div>
+            )}
           </div>
         )}
       </main>

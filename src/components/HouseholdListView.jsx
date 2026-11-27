@@ -35,6 +35,7 @@ export default function HouseholdListView({ activeSection, onNewEntry, onEditHou
   const [sectionsList, setSectionsList] = useState([]);
   const [selectedProformaHh, setSelectedProformaHh] = useState(null);
   const [selectedProformaMembers, setSelectedProformaMembers] = useState([]);
+  const [visibleLimit, setVisibleLimit] = useState(25);
 
   // Load all households, members, and dynamic sections from IndexedDB in parallel
   const loadData = useCallback(async () => {
@@ -176,7 +177,8 @@ export default function HouseholdListView({ activeSection, onNewEntry, onEditHou
         (h.household_no && String(h.household_no).includes(q)) ||
         (h.census_house_no && String(h.census_house_no).includes(q)) ||
         (h.building_no && String(h.building_no).includes(q)) ||
-        (h.remarks && h.remarks.toLowerCase().includes(q))
+        (h.remarks && h.remarks.toLowerCase().includes(q)) ||
+        (membersByHh.get(h.local_id) || []).some((m) => m.q1_name && m.q1_name.toLowerCase().includes(q))
       );
     });
 
@@ -186,7 +188,11 @@ export default function HouseholdListView({ activeSection, onNewEntry, onEditHou
       draftCount: drft,
       filteredHouseholds: filtered
     };
-  }, [allHouseholds, matchesSection, sectionFilter, statusFilter, searchQuery]);
+  }, [allHouseholds, membersByHh, matchesSection, sectionFilter, statusFilter, searchQuery]);
+
+  useEffect(() => {
+    setVisibleLimit(25);
+  }, [sectionFilter, statusFilter, searchQuery]);
 
   // Calculate count per section for badges
   const getSectionCount = (secId) => {
@@ -402,7 +408,7 @@ export default function HouseholdListView({ activeSection, onNewEntry, onEditHou
         </div>
       ) : (
         <div className="space-y-3">
-          {filteredHouseholds.map((h) => {
+          {(searchQuery.trim() ? filteredHouseholds : filteredHouseholds.slice(0, visibleLimit)).map((h) => {
             const isExpanded = expandedHhId === h.local_id;
             const hhMembers = membersByHh.get(h.local_id) || [];
             const isDraft = h.status === 'draft';
@@ -628,6 +634,25 @@ export default function HouseholdListView({ activeSection, onNewEntry, onEditHou
               </div>
             );
           })}
+
+          {!searchQuery.trim() && visibleLimit < filteredHouseholds.length && (
+            <div className="flex items-center justify-center gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setVisibleLimit((prev) => Math.min(filteredHouseholds.length, prev + 25))}
+                className="px-4 py-2 bg-[#0B3B60] hover:bg-[#072F5F] text-white rounded-xl text-xs sm:text-sm font-bold shadow-sm active:scale-95 transition-all"
+              >
+                और 25 परिवार दिखाएँ ({visibleLimit} / {filteredHouseholds.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisibleLimit(filteredHouseholds.length)}
+                className="px-3.5 py-2 bg-white hover:bg-slate-100 text-[#0B3B60] border border-slate-300 rounded-xl text-xs sm:text-sm font-bold shadow-xs active:scale-95 transition-all"
+              >
+                सभी दिखाएँ
+              </button>
+            </div>
+          )}
         </div>
       )}
 

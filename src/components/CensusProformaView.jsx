@@ -427,7 +427,12 @@ export default function CensusProformaView({
                                 <span className="truncate block max-w-[80px] font-bold">{m.q11_father_name || '—'}</span>
                                 {m.q11_father_name && (
                                   <span className="text-[8.5px] text-slate-500 block">
-                                    {m.q11_father_alive ? 'जीवित' : 'दिवंगत'}
+                                    {m.q11_father_alive === true ? 'जीवित' : m.q11_father_alive === false ? 'दिवंगत' : '—'}
+                                  </span>
+                                )}
+                                {(m.q11_father_birth_village || m.q11_father_birthplace) && (
+                                  <span className="text-[8px] text-slate-600 truncate block max-w-[80px]" title={m.q11_father_birthplace || m.q11_father_birth_village}>
+                                    {m.q11_father_birth_village || m.q11_father_birthplace}
                                   </span>
                                 )}
                               </div>
@@ -446,7 +451,12 @@ export default function CensusProformaView({
                                 <span className="truncate block max-w-[80px] font-bold">{m.q12_mother_name || '—'}</span>
                                 {m.q12_mother_name && (
                                   <span className="text-[8.5px] text-slate-500 block">
-                                    {m.q12_mother_alive ? 'जीवित' : 'दिवंगत'}
+                                    {m.q12_mother_alive === true ? 'जीवित' : m.q12_mother_alive === false ? 'दिवंगत' : '—'}
+                                  </span>
+                                )}
+                                {(m.q12_mother_birth_village || m.q12_mother_birthplace) && (
+                                  <span className="text-[8px] text-slate-600 truncate block max-w-[80px]" title={m.q12_mother_birthplace || m.q12_mother_birth_village}>
+                                    {m.q12_mother_birth_village || m.q12_mother_birthplace}
                                   </span>
                                 )}
                               </div>
@@ -507,7 +517,7 @@ export default function CensusProformaView({
                             {Number(m.q17a_highest_education) >= 11 && (
                               <div className="flex items-center justify-center gap-1 mt-0.5">
                                 <span className="text-[9px]">ख:</span>
-                                <SingleBox value={m.q17b_subject} />
+                                <DigitBoxes value={m.q17b_subject} count={2} />
                               </div>
                             )}
                           </td>
@@ -751,7 +761,7 @@ export default function CensusProformaView({
 
                           {/* Q.29 Duration */}
                           <td className="border-r border-slate-700 p-1">
-                            <DigitBoxes value={m.q29_residence_duration_years || '00'} count={2} />
+                            <DigitBoxes value={m.q29_residence_duration_years ?? '00'} count={2} />
                           </td>
 
                           {/* Q.30 Permanent Address */}
@@ -792,7 +802,7 @@ export default function CensusProformaView({
 
                           {/* Q.35 Bank Account */}
                           <td className="border-r border-slate-700 p-1">
-                            <SingleBox value={m.q35_bank_accounts_count || 1} />
+                            <SingleBox value={m.q35_bank_accounts_count ?? 1} />
                           </td>
 
                           {/* Q.36 Mobile */}

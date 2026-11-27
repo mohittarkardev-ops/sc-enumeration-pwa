@@ -199,7 +199,7 @@ export default function HouseholdEntry({
           updated_at: new Date().toISOString()
         }).catch((err) => console.warn('Auto-draft save notice:', err));
       }
-    }, 200);
+    }, 400);
     return () => clearTimeout(timer);
   }, [editingHousehold, currentLocalId, members, buildingNo, censusHouseNo, householdNo, householdType, remarks, status, hhReligion, hhSocialCategory, hhCasteName, hhMotherTongue, entryStep]);
 

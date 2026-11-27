@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS enumerator_settings (
     last_building_no TEXT DEFAULT '001',
     last_census_house_no TEXT DEFAULT '001',
     last_household_no TEXT DEFAULT '001',
+    register_share_slug TEXT DEFAULT 'panjika-mathura',
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -31,6 +32,7 @@ ALTER TABLE enumerator_settings ADD COLUMN IF NOT EXISTS sections JSONB DEFAULT 
 ALTER TABLE enumerator_settings ADD COLUMN IF NOT EXISTS last_building_no TEXT DEFAULT '001';
 ALTER TABLE enumerator_settings ADD COLUMN IF NOT EXISTS last_census_house_no TEXT DEFAULT '001';
 ALTER TABLE enumerator_settings ADD COLUMN IF NOT EXISTS last_household_no TEXT DEFAULT '001';
+ALTER TABLE enumerator_settings ADD COLUMN IF NOT EXISTS register_share_slug TEXT DEFAULT 'panjika-mathura';
 
 -- 3. Households Table (परिवार प्रपत्र - मुख्य विवरण)
 CREATE TABLE IF NOT EXISTS households (
@@ -202,10 +204,17 @@ ALTER TABLE members ADD COLUMN IF NOT EXISTS q27_last_residence_district TEXT;
 ALTER TABLE members ADD COLUMN IF NOT EXISTS q27_last_residence_village TEXT;
 ALTER TABLE members ADD COLUMN IF NOT EXISTS marriage_year TEXT;
 
--- 5. Indexes for Rapid Searching and Querying
+-- 5. Indexes for Rapid Searching, Sorting, and Cloud Sync
+CREATE INDEX IF NOT EXISTS idx_settings_updated_at ON enumerator_settings(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_households_location ON households(ward_village_name, village_section, building_no, household_no);
 CREATE INDEX IF NOT EXISTS idx_households_status ON households(status);
+CREATE INDEX IF NOT EXISTS idx_households_created_at ON households(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_households_updated_at ON households(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_households_section_status ON households(village_section, status);
 CREATE INDEX IF NOT EXISTS idx_members_household_id ON members(household_id);
+CREATE INDEX IF NOT EXISTS idx_members_household_serial ON members(household_id, serial_no ASC);
+CREATE INDEX IF NOT EXISTS idx_members_serial_no ON members(serial_no ASC);
+CREATE INDEX IF NOT EXISTS idx_members_updated_at ON members(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_members_caste ON members(q10a_sc_st, q10c_caste_name);
 CREATE INDEX IF NOT EXISTS idx_members_age ON members(q4b_age);
 

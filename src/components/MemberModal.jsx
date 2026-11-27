@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   X, 
   Check, 
@@ -527,9 +527,18 @@ export default function MemberModal({
 
   const isClass11Plus = Number(formData.q17a_highest_education) >= 11;
 
-  const potentialFathers = getPotentialFathers(formData, householdMembers);
-  const potentialMothers = getPotentialMothers(formData, householdMembers);
-  const potentialSpouses = householdMembers.filter(m => m.serial_no !== formData.serial_no);
+  const potentialFathers = useMemo(
+    () => getPotentialFathers(formData, householdMembers),
+    [formData.serial_no, formData.q2_relationship, formData.q4b_age, householdMembers]
+  );
+  const potentialMothers = useMemo(
+    () => getPotentialMothers(formData, householdMembers),
+    [formData.serial_no, formData.q2_relationship, formData.q4b_age, householdMembers]
+  );
+  const potentialSpouses = useMemo(
+    () => householdMembers.filter(m => m.serial_no !== formData.serial_no),
+    [householdMembers, formData.serial_no]
+  );
   const birthYear = getBirthYear(formData);
 
   const handleMarriageYearChange = (val) => {

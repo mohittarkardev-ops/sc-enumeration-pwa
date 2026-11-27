@@ -575,7 +575,7 @@ async function safeUpsertMemberBatch(supabase, initialPayloads) {
 }
 
 /**
- * 1. PUSH: Uploads pending local records to remote Supabase (batched & race-safe)
+ * 1. PUSH: Uploads pending local records to remote Supabase (concurrent batched & race-safe)
  */
 export const pushPendingLocalData = async (supabase) => {
   const pendingHouseholds = await db.households.where('sync_status').equals('pending').toArray();
@@ -583,133 +583,137 @@ export const pushPendingLocalData = async (supabase) => {
   let syncedMemCount = 0;
   const errors = [];
 
-  for (const hh of pendingHouseholds) {
-    const uploadedHhUpdatedAt = hh.updated_at || null;
-    const hhPayload = {
-      local_id: hh.local_id,
-      enumerator_id: hh.enumerator_id || 'ENUM-001',
-      state_name: hh.state_name || 'उत्तर प्रदेश',
-      district_name: hh.district_name || 'मथुरा',
-      tehsil_block: hh.tehsil_block || 'मथुरा',
-      ward_village_name: hh.ward_village_name || 'अज्ञात ग्राम',
-      enumeration_block_no: hh.enumeration_block_no || '001',
-      village_section: String(hh.village_section || '1'),
-      building_no: String(hh.building_no || '001'),
-      census_house_no: String(hh.census_house_no || '001'),
-      household_no: String(hh.household_no || '001'),
-      household_type: Number(hh.household_type) || 1,
-      total_members: Number(hh.total_members) || 1,
-      head_name: hh.head_name || '',
-      status: hh.status || 'completed',
-      remarks: hh.remarks || '',
-      se_id: hh.se_id || null,
-      is_self_enumerated: !!hh.is_self_enumerated
-    };
+  // Process up to 5 households concurrently for ~4-5x faster multi-household cloud sync
+  const CONCURRENCY = 5;
+  for (let start = 0; start < pendingHouseholds.length; start += CONCURRENCY) {
+    const chunk = pendingHouseholds.slice(start, start + CONCURRENCY);
+    await Promise.all(chunk.map(async (hh) => {
+      const uploadedHhUpdatedAt = hh.updated_at || null;
+      const hhPayload = {
+        local_id: hh.local_id,
+        enumerator_id: hh.enumerator_id || 'ENUM-001',
+        state_name: hh.state_name || 'उत्तर प्रदेश',
+        district_name: hh.district_name || 'मथुरा',
+        tehsil_block: hh.tehsil_block || 'मथुरा',
+        ward_village_name: hh.ward_village_name || 'अज्ञात ग्राम',
+        enumeration_block_no: hh.enumeration_block_no || '001',
+        village_section: String(hh.village_section || '1'),
+        building_no: String(hh.building_no || '001'),
+        census_house_no: String(hh.census_house_no || '001'),
+        household_no: String(hh.household_no || '001'),
+        household_type: Number(hh.household_type) || 1,
+        total_members: Number(hh.total_members) || 1,
+        head_name: hh.head_name || '',
+        status: hh.status || 'completed',
+        remarks: hh.remarks || '',
+        se_id: hh.se_id || null,
+        is_self_enumerated: !!hh.is_self_enumerated
+      };
 
-    const { data: remoteHh, error: hhError } = await supabase
-      .from('households')
-      .upsert(sanitizeForPostgres(hhPayload), { onConflict: 'local_id' })
-      .select('id')
-      .single();
+      const { data: remoteHh, error: hhError } = await supabase
+        .from('households')
+        .upsert(sanitizeForPostgres(hhPayload), { onConflict: 'local_id' })
+        .select('id')
+        .single();
 
-    if (hhError) {
-      console.error('परिवार अपलोड त्रुटि:', hhError);
-      errors.push(`परिवार #${hh.household_no}: ${hhError.message}`);
-      continue;
-    }
-
-    const supabaseHouseholdId = remoteHh.id;
-
-    // Fetch members belonging to this household
-    const pendingMembers = await db.members
-      .where('household_local_id')
-      .equals(hh.local_id)
-      .toArray();
-
-    // Heal dirty local members in batch if needed
-    const dirtyLocalMembers = [];
-    const cleanMembers = pendingMembers.map((m) => {
-      const cleanM = sanitizeForPostgres(m);
-      if (!cleanM.local_id) {
-        cleanM.local_id = `mem_${hh.local_id}_${cleanM.serial_no}_${Math.random().toString(36).substring(2, 6)}`;
+      if (hhError) {
+        console.error('परिवार अपलोड त्रुटि:', hhError);
+        errors.push(`परिवार #${hh.household_no}: ${hhError.message}`);
+        return;
       }
-      if (cleanM.local_id !== m.local_id || JSON.stringify(cleanM) !== JSON.stringify(m)) {
-        dirtyLocalMembers.push(cleanM);
-      }
-      return cleanM;
-    });
-    if (dirtyLocalMembers.length > 0) {
-      await db.members.bulkPut(dirtyLocalMembers);
-    }
 
-    const payloads = cleanMembers.map((cm) => buildMemberPayload(cm, supabaseHouseholdId, hh.local_id));
-    const succeededLocalIds = [];
-    let hhMemberFailures = 0;
+      const supabaseHouseholdId = remoteHh.id;
 
-    if (payloads.length > 0) {
-      // Fast path: Batch upsert all members of the household in ONE HTTP call
-      const batchRes = await safeUpsertMemberBatch(supabase, payloads);
-      if (batchRes.success) {
-        payloads.forEach((p) => succeededLocalIds.push(p.local_id));
-      } else {
-        // Fallback: Upload individually so 1 problematic record never blocks other members
-        for (let idx = 0; idx < payloads.length; idx++) {
-          const p = payloads[idx];
-          const { success: mSuccess, error: mError } = await safeUpsertMemberRecord(supabase, p);
-          if (!mSuccess) {
-            hhMemberFailures++;
-            console.error('सदस्य अपलोड त्रुटि:', mError);
-            errors.push(`सदस्य ${p.q1_name || cleanMembers[idx]?.q1_name}: ${mError.message}`);
-          } else {
-            succeededLocalIds.push(p.local_id);
-          }
+      // Fetch members belonging to this household
+      const pendingMembers = await db.members
+        .where('household_local_id')
+        .equals(hh.local_id)
+        .toArray();
+
+      // Heal dirty local members in batch if needed
+      const dirtyLocalMembers = [];
+      const cleanMembers = pendingMembers.map((m) => {
+        const cleanM = sanitizeForPostgres(m);
+        if (!cleanM.local_id) {
+          cleanM.local_id = `mem_${hh.local_id}_${cleanM.serial_no}_${Math.random().toString(36).substring(2, 6)}`;
         }
-      }
-    }
-
-    // Delete obsolete remote members ONLY AFTER all new members succeeded (prevents cloud data wipe on mid-sync error!)
-    if (hhMemberFailures === 0 && supabaseHouseholdId && cleanMembers.length > 0) {
-      const activeIdsQuoted = cleanMembers.map((m) => `"${m.local_id}"`).join(',');
-      await supabase
-        .from('members')
-        .delete()
-        .eq('household_id', supabaseHouseholdId)
-        .not('local_id', 'in', `(${activeIdsQuoted})`);
-    } else if (hhMemberFailures === 0 && supabaseHouseholdId && cleanMembers.length === 0 && hh.is_self_enumerated) {
-      await supabase.from('members').delete().eq('household_id', supabaseHouseholdId);
-    }
-
-    // Check if the user edited this household locally while upload was in flight
-    const latestLocalHh = await db.households.get(hh.local_id);
-    const wasModifiedDuringUpload = latestLocalHh && latestLocalHh.updated_at !== uploadedHhUpdatedAt;
-
-    if (!wasModifiedDuringUpload) {
-      await db.transaction('rw', db.households, db.members, async () => {
-        if (hhMemberFailures === 0) {
-          await db.households.update(hh.local_id, {
-            sync_status: 'synced',
-            supabase_id: supabaseHouseholdId
-          });
-          syncedHhCount++;
-        } else {
-          // Keep household as pending so failed members are guaranteed to retry, but store supabase_id
-          await db.households.update(hh.local_id, {
-            supabase_id: supabaseHouseholdId
-          });
+        if (cleanM.local_id !== m.local_id || JSON.stringify(cleanM) !== JSON.stringify(m)) {
+          dirtyLocalMembers.push(cleanM);
         }
-
-        if (succeededLocalIds.length > 0) {
-          const succeededSet = new Set(succeededLocalIds);
-          const toMarkSynced = cleanMembers
-            .filter((cm) => succeededSet.has(cm.local_id))
-            .map((cm) => ({ ...cm, sync_status: 'synced' }));
-          if (toMarkSynced.length > 0) {
-            await db.members.bulkPut(toMarkSynced);
-            syncedMemCount += toMarkSynced.length;
-          }
-        }
+        return cleanM;
       });
-    }
+      if (dirtyLocalMembers.length > 0) {
+        await db.members.bulkPut(dirtyLocalMembers);
+      }
+
+      const payloads = cleanMembers.map((cm) => buildMemberPayload(cm, supabaseHouseholdId, hh.local_id));
+      const succeededLocalIds = [];
+      let hhMemberFailures = 0;
+
+      if (payloads.length > 0) {
+        // Fast path: Batch upsert all members of the household in ONE HTTP call
+        const batchRes = await safeUpsertMemberBatch(supabase, payloads);
+        if (batchRes.success) {
+          payloads.forEach((p) => succeededLocalIds.push(p.local_id));
+        } else {
+          // Fallback: Upload individually so 1 problematic record never blocks other members
+          for (let idx = 0; idx < payloads.length; idx++) {
+            const p = payloads[idx];
+            const { success: mSuccess, error: mError } = await safeUpsertMemberRecord(supabase, p);
+            if (!mSuccess) {
+              hhMemberFailures++;
+              console.error('सदस्य अपलोड त्रुटि:', mError);
+              errors.push(`सदस्य ${p.q1_name || cleanMembers[idx]?.q1_name}: ${mError.message}`);
+            } else {
+              succeededLocalIds.push(p.local_id);
+            }
+          }
+        }
+      }
+
+      // Delete obsolete remote members ONLY AFTER all new members succeeded (prevents cloud data wipe on mid-sync error!)
+      if (hhMemberFailures === 0 && supabaseHouseholdId && cleanMembers.length > 0) {
+        const activeIdsQuoted = cleanMembers.map((m) => `"${m.local_id}"`).join(',');
+        await supabase
+          .from('members')
+          .delete()
+          .eq('household_id', supabaseHouseholdId)
+          .not('local_id', 'in', `(${activeIdsQuoted})`);
+      } else if (hhMemberFailures === 0 && supabaseHouseholdId && cleanMembers.length === 0 && hh.is_self_enumerated) {
+        await supabase.from('members').delete().eq('household_id', supabaseHouseholdId);
+      }
+
+      // Check if the user edited this household locally while upload was in flight
+      const latestLocalHh = await db.households.get(hh.local_id);
+      const wasModifiedDuringUpload = latestLocalHh && latestLocalHh.updated_at !== uploadedHhUpdatedAt;
+
+      if (!wasModifiedDuringUpload) {
+        await db.transaction('rw', db.households, db.members, async () => {
+          if (hhMemberFailures === 0) {
+            await db.households.update(hh.local_id, {
+              sync_status: 'synced',
+              supabase_id: supabaseHouseholdId
+            });
+            syncedHhCount++;
+          } else {
+            await db.households.update(hh.local_id, {
+              supabase_id: supabaseHouseholdId
+            });
+          }
+
+          if (succeededLocalIds.length > 0) {
+            const succeededSet = new Set(succeededLocalIds);
+            const toMarkSynced = cleanMembers
+              .filter((cm) => succeededSet.has(cm.local_id))
+              .map((cm) => ({ ...cm, sync_status: 'synced' }));
+            if (toMarkSynced.length > 0) {
+              await db.members.bulkPut(toMarkSynced);
+              syncedMemCount += toMarkSynced.length;
+            }
+          }
+        });
+      }
+    }));
   }
 
   // ─── SECOND PASS: Sync orphaned pending members whose household is already synced ───
@@ -820,10 +824,12 @@ export const pullRemoteData = async (supabase) => {
     saveDeletedHouseholdIds(deletedQueue);
   }
 
-  // 1 & 2. Fetch ALL remote households and members in parallel (paginated)
-  const [hhRes, memRes] = await Promise.all([
+  // 1 & 2. Fetch ALL remote households/members AND read local IndexedDB in parallel!
+  const [hhRes, memRes, localHouseholds, localMembers] = await Promise.all([
     fetchAllRemoteRows(supabase, 'households', 'created_at', false),
-    fetchAllRemoteRows(supabase, 'members', 'serial_no', true)
+    fetchAllRemoteRows(supabase, 'members', 'serial_no', true),
+    db.households.toArray(),
+    db.members.toArray()
   ]);
 
   if (hhRes.error) {
@@ -841,12 +847,6 @@ export const pullRemoteData = async (supabase) => {
   // Filter out any remote household that was queued for deletion
   const activeRemoteHhs = remoteHhs.filter((rh) => !deletedQueue.has(rh.local_id || rh.id));
   const remoteLocalIdSet = new Set(activeRemoteHhs.map((r) => r.local_id || r.id));
-
-  // Read local tables ONCE into memory Maps (replaces 1000+ sequential IndexedDB gets!)
-  const [localHouseholds, localMembers] = await Promise.all([
-    db.households.toArray(),
-    db.members.toArray()
-  ]);
 
   const localHhMap = new Map(localHouseholds.map((h) => [h.local_id, h]));
   const localMemMap = new Map(localMembers.map((m) => [m.local_id, m]));
@@ -1186,6 +1186,7 @@ export const syncSettingsBidirectional = async (supabase) => {
         last_building_no: rs.last_building_no || extraSettings.last_building_no || local.last_building_no || '001',
         last_census_house_no: rs.last_census_house_no || extraSettings.last_census_house_no || local.last_census_house_no || '001',
         last_household_no: rs.last_household_no || extraSettings.last_household_no || local.last_household_no || '001',
+        register_share_slug: rs.register_share_slug || extraSettings.register_share_slug || local.register_share_slug || 'panjika-mathura',
         supabase_setting_id: rs.id,
         updated_at: rs.updated_at || new Date().toISOString()
       };
@@ -1205,7 +1206,8 @@ export const syncSettingsBidirectional = async (supabase) => {
         active_section: String(local.active_section || '1'),
         last_building_no: String(local.last_building_no || '001'),
         last_census_house_no: String(local.last_census_house_no || '001'),
-        last_household_no: String(local.last_household_no || '001')
+        last_household_no: String(local.last_household_no || '001'),
+        register_share_slug: String(local.register_share_slug || 'panjika-mathura')
       };
       const encodedVillageCode = `${rawVillageCode}:::SECTIONS:::${JSON.stringify(extraPayload)}`;
 
@@ -1227,6 +1229,7 @@ export const syncSettingsBidirectional = async (supabase) => {
         if (remoteKeys.has('last_building_no')) safePayload.last_building_no = String(local.last_building_no || '001');
         if (remoteKeys.has('last_census_house_no')) safePayload.last_census_house_no = String(local.last_census_house_no || '001');
         if (remoteKeys.has('last_household_no')) safePayload.last_household_no = String(local.last_household_no || '001');
+        if (remoteKeys.has('register_share_slug')) safePayload.register_share_slug = String(local.register_share_slug || 'panjika-mathura');
         if (remoteKeys.has('updated_at')) safePayload.updated_at = new Date().toISOString();
 
         const { error: updateErr } = await supabase
@@ -1253,6 +1256,7 @@ export const syncSettingsBidirectional = async (supabase) => {
           last_building_no: String(local.last_building_no || '001'),
           last_census_house_no: String(local.last_census_house_no || '001'),
           last_household_no: String(local.last_household_no || '001'),
+          register_share_slug: String(local.register_share_slug || 'panjika-mathura'),
           updated_at: new Date().toISOString()
         };
 
