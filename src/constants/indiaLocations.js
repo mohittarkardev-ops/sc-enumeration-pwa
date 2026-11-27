@@ -1029,6 +1029,14 @@ export function parseBirthplace(combined) {
   let district = '';
 
   const last = parts[parts.length - 1];
+  if (last === 'भारत के बाहर (Outside India)' || last === 'भारत के बाहर') {
+    state = 'भारत के बाहर (Outside India)';
+    parts.pop();
+    if (parts.length > 0) {
+      district = parts.pop();
+    }
+    return { state, district, village: parts.join(', ').trim() };
+  }
   const matchedState = INDIAN_STATES.find((s) => s.toLowerCase() === last.toLowerCase());
   if (matchedState || ALL_KNOWN_STATES.has(last)) {
     state = matchedState || last;

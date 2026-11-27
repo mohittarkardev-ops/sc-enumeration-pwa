@@ -62,6 +62,9 @@ export const sanitizeAlphanumeric = (input) => {
  */
 export const formatDobInput = (val) => {
   if (!val) return '';
+  if (val.includes('-')) {
+    return val.replace(/[^\d\-\/]/g, '').slice(0, 10);
+  }
   const digits = val.replace(/\D/g, '').slice(0, 8);
   if (digits.length <= 2) return digits;
   if (digits.length <= 4) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
@@ -69,24 +72,85 @@ export const formatDobInput = (val) => {
 };
 
 /**
- * Parses and validates DD/MM/YYYY numeric date format
- * Returns { isValid, empty, calculatedAge, isoDate, formattedDob, message }
+ * Parses and validates DD/MM/YYYY as well as official partial DOB formats (--/MM/YYYY, --/--/YYYY, YYYY)
+ * Returns { isValid, empty, isPartial, calculatedAge, isoDate, formattedDob, message }
  */
 export const parseAndValidateDob = (dobString) => {
   if (!dobString || dobString.trim() === '') {
-    return { isValid: true, empty: true, calculatedAge: null };
+    return { isValid: true, empty: true, isPartial: false, calculatedAge: null };
   }
 
   const clean = dobString.trim();
-  const parts = clean.split(/[\/\-\.]/);
+  const currentYear = new Date().getFullYear();
+
+  // Year-only partial format (e.g. "1950")
+  if (/^\d{4}$/.test(clean)) {
+    const year = parseInt(clean, 10);
+    if (year < 1900 || year > currentYear) {
+      return { isValid: false, message: `वर्ष 1900 से ${currentYear} के मध्य होना चाहिए` };
+    }
+    const approxAge = Math.max(0, currentYear - year);
+    return {
+      isValid: true,
+      empty: false,
+      isPartial: true,
+      calculatedAge: approxAge,
+      isoDate: null,
+      formattedDob: `--/--/${year}`
+    };
+  }
+
+  const parts = clean.includes('/') ? clean.split('/') : clean.split(/[\/\-\.]/);
   
-  if (parts.length !== 3 || parts[2].length < 4) {
-    return { isValid: false, message: 'जन्म तिथि DD/MM/YYYY प्रारूप में पूरी लिखें (उदा. 15/08/1995)' };
+  if (parts.length !== 3 || parts[2].length < 4 || !/^\d{4}$/.test(parts[2])) {
+    return { isValid: false, message: 'जन्म तिथि DD/MM/YYYY या आंशिक (--/MM/YYYY या --/--/YYYY) प्रारूप में लिखें' };
+  }
+
+  const isDashPart = (p) => !p || /^-+$/.test(p) || /^x+$/i.test(p);
+  const year = parseInt(parts[2], 10);
+  if (isNaN(year) || year < 1900 || year > currentYear) {
+    return { isValid: false, message: `वर्ष 1900 से ${currentYear} के मध्य होना चाहिए` };
+  }
+
+  const hasMonth = !isDashPart(parts[1]);
+  const hasDay = !isDashPart(parts[0]);
+
+  if (!hasMonth || !hasDay) {
+    let month = null;
+    if (hasMonth) {
+      month = parseInt(parts[1], 10);
+      if (isNaN(month) || month < 1 || month > 12) {
+        return { isValid: false, message: 'महीना 01 से 12 के मध्य होना चाहिए' };
+      }
+    }
+    if (hasDay) {
+      const day = parseInt(parts[0], 10);
+      if (isNaN(day) || day < 1 || day > 31) {
+        return { isValid: false, message: 'दिन 01 से 31 के मध्य होना चाहिए' };
+      }
+    }
+    const today = new Date();
+    let approxAge = currentYear - year;
+    if (month && month - 1 > today.getMonth()) {
+      approxAge = Math.max(0, approxAge - 1);
+    }
+    if (approxAge < 0 || approxAge > 125) {
+      return { isValid: false, message: 'आयु 0 से 125 वर्ष के मध्य होनी चाहिए' };
+    }
+    const dStr = hasDay ? String(parseInt(parts[0], 10)).padStart(2, '0') : '--';
+    const mStr = hasMonth ? String(month).padStart(2, '0') : '--';
+    return {
+      isValid: true,
+      empty: false,
+      isPartial: true,
+      calculatedAge: approxAge,
+      isoDate: null,
+      formattedDob: `${dStr}/${mStr}/${year}`
+    };
   }
 
   const day = parseInt(parts[0], 10);
   const month = parseInt(parts[1], 10);
-  const year = parseInt(parts[2], 10);
 
   if (isNaN(day) || isNaN(month) || isNaN(year)) {
     return { isValid: false, message: 'अमान्य जन्म तिथि' };
@@ -94,11 +158,6 @@ export const parseAndValidateDob = (dobString) => {
 
   if (month < 1 || month > 12) {
     return { isValid: false, message: 'महीना 01 से 12 के मध्य होना चाहिए' };
-  }
-
-  const currentYear = new Date().getFullYear();
-  if (year < 1900 || year > currentYear) {
-    return { isValid: false, message: `वर्ष 1900 से ${currentYear} के मध्य होना चाहिए` };
   }
 
   // Days in month validation (accounting for leap years)
@@ -130,6 +189,7 @@ export const parseAndValidateDob = (dobString) => {
   return {
     isValid: true,
     empty: false,
+    isPartial: false,
     calculatedAge: age,
     isoDate,
     formattedDob
@@ -169,9 +229,17 @@ export const findDuplicateHouseholdMobile = (mobile, existingMembers = [], curre
 /**
  * Validates 12-digit Aadhaar Number (UIDAI standard: 12 digits, cannot start with 0 or 1)
  */
+export const ID_NO_SENTINEL = 'नहीं';
+export const ID_YES_NO_NUM_SENTINEL = 'हाँ (नंबर उपलब्ध नहीं)';
+
+const isNonNumericIdSentinel = (val) => {
+  const t = (val || '').trim();
+  return !t || t === 'नहीं' || t === 'उपलब्ध नहीं' || t === 'हाँ (नंबर उपलब्ध नहीं)';
+};
+
 export const validateAadhaarNumber = (aadhaar) => {
-  if (!aadhaar || aadhaar.trim() === '' || aadhaar.trim() === 'नहीं' || aadhaar.trim() === 'उपलब्ध नहीं') {
-    return { isValid: true }; // optional/not available
+  if (isNonNumericIdSentinel(aadhaar)) {
+    return { isValid: true }; // optional/not available/has ID without number
   }
   const clean = aadhaar.replace(/\D/g, '');
   if (clean.length !== 12) {
@@ -191,7 +259,7 @@ export const validateAadhaarNumber = (aadhaar) => {
  * Validates Election Commission Voter ID (EPIC)
  */
 export const validateVoterId = (epic) => {
-  if (!epic || epic.trim() === '' || epic.trim() === 'नहीं' || epic.trim() === 'उपलब्ध नहीं') return { isValid: true };
+  if (isNonNumericIdSentinel(epic)) return { isValid: true };
   const clean = sanitizeAlphanumeric(epic);
   if (clean.length < 5 || clean.length > 20) {
     return { isValid: false, message: 'मतदाता पहचान पत्र (EPIC) 5 से 20 वर्णों का होना चाहिए' };
@@ -203,7 +271,7 @@ export const validateVoterId = (epic) => {
  * Validates Indian Passport Number (1 letter + 7 digits = 8 characters)
  */
 export const validatePassportNumber = (passport) => {
-  if (!passport || passport.trim() === '' || passport.trim() === 'नहीं' || passport.trim() === 'उपलब्ध नहीं') {
+  if (isNonNumericIdSentinel(passport)) {
     return { isValid: true };
   }
   const clean = sanitizeAlphanumeric(passport).toUpperCase();
@@ -374,6 +442,27 @@ export const validateMemberRecord = (member, existingMembers = [], currentIndex 
   const workCat = Number(member.q18_work_last_year);
   if (age >= 7 && workCat >= 2 && ![1, 2, 3].includes(Number(member.q24_seeking_work))) {
     errors.q24_seeking_work = 'कृपया प्र. 24 कार्य की खोज / उपलब्धता स्थिति चुनें';
+  }
+
+  // Q.25 Travel to workplace check for Other Workers (Q.19 codes 4-8)
+  const ecAct = Number(member.q19_economic_activity);
+  const hasTravelDist = member.q25a_travel_distance_km !== '' && member.q25a_travel_distance_km !== null && member.q25a_travel_distance_km !== undefined;
+  if (age >= 7 && workCat <= 3 && ecAct >= 4 && hasTravelDist) {
+    const modeNum = Number(member.q25c_travel_mode);
+    const timeMin = member.q25b_travel_time_min;
+    if (timeMin === '' || timeMin === null || timeMin === undefined || isNaN(Number(timeMin))) {
+      errors.q25_travel = 'यात्रा दूरी दर्ज करने पर यात्रा समय (घंटे व मिनट) भरना अनिवार्य है';
+    } else if (!modeNum || modeNum < 1) {
+      errors.q25_travel = 'यात्रा दूरी दर्ज करने पर प्र. 25(ख) यात्रा का साधन (कोड 1-9) चुनना अनिवार्य है';
+    }
+  }
+
+  // Q.35 Bank accounts (official portal allows 0 to 9)
+  if (member.q35_bank_accounts_count !== '' && member.q35_bank_accounts_count !== null && member.q35_bank_accounts_count !== undefined) {
+    const bankCount = Number(member.q35_bank_accounts_count);
+    if (isNaN(bankCount) || bankCount < 0 || bankCount > 9) {
+      errors.q35_bank_accounts_count = 'बैंक खातों की संख्या 0 से 9 के बीच होनी चाहिए';
+    }
   }
 
   // Identifiers validations

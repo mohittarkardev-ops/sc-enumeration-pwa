@@ -74,6 +74,8 @@ export const NATIONALITY_CODES = [
   "कोई अन्य देश (कृपया निर्दिष्ट करें)"
 ];
 
+export const OUTSIDE_INDIA_COUNTRY_CODES = NATIONALITY_CODES.slice(1);
+
 export const GENDER_CODES = [
   { code: 1, label: "1 - पुरुष (Male)", short: "पु. (M)" },
   { code: 2, label: "2 - स्त्री / महिला (Female)", short: "महि. (F)" },
@@ -187,7 +189,7 @@ export const ECONOMIC_ACTIVITY_CODES = [
 ];
 
 export const WORKER_CLASS_CODES = [
-  { code: 1, label: "1 - नियोक्ता (Employer)" },
+  { code: 1, label: "1 - नियोक्ता / मालिक (Employer)" },
   { code: 2, label: "2 - कर्मचारी (Employee)" },
   { code: 3, label: "3 - एकल कर्मी (Single Worker)" },
   { code: 4, label: "4 - पारिवारिक कर्मी (Family Worker)" }

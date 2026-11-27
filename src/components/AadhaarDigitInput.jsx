@@ -20,7 +20,9 @@ export default function AadhaarDigitInput({
   disabled = false,
   error = ''
 }) {
-  const isUnavailable = value === 'नहीं' || value === 'उपलब्ध नहीं';
+  const isNoAadhaar = value === 'नहीं' || value === 'उपलब्ध नहीं';
+  const isYesWithoutNumber = value === 'हाँ (नंबर उपलब्ध नहीं)';
+  const isUnavailable = isNoAadhaar || isYesWithoutNumber;
   const inputRefs = useRef([]);
 
   // Local state for 12 digit boxes
@@ -123,14 +125,20 @@ export default function AadhaarDigitInput({
     inputRefs.current[nextIndex]?.focus();
   };
 
-  // ── Render Unavailable State ──
+  // ── Render Unavailable / Has-Without-Number State ──
   if (isUnavailable) {
     return (
-      <div className="flex items-center justify-between p-2.5 sm:p-3 bg-slate-100 border border-slate-300 rounded-xl">
+      <div className={`flex items-center justify-between p-2.5 sm:p-3 border rounded-xl ${
+        isYesWithoutNumber ? 'bg-amber-50 border-amber-300' : 'bg-slate-100 border-slate-300'
+      }`}>
         <div className="flex items-center gap-2">
-          <span className="w-2.5 h-2.5 rounded-full bg-slate-400 shrink-0" />
-          <span className="text-xs sm:text-sm font-bold text-slate-700">
-            आधार उपलब्ध नहीं है (प्रपत्र में <strong className="text-slate-900">'नहीं'</strong> दर्ज होगा)
+          <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${isYesWithoutNumber ? 'bg-amber-500' : 'bg-slate-400'}`} />
+          <span className={`text-xs sm:text-sm font-bold ${isYesWithoutNumber ? 'text-amber-950' : 'text-slate-700'}`}>
+            {isYesWithoutNumber ? (
+              <>आधार कार्ड बना है (<strong className="text-amber-900">'हाँ'</strong>), पर 12-अंकीय नंबर अभी उपलब्ध नहीं है</>
+            ) : (
+              <>आधार उपलब्ध नहीं है (प्रपत्र में <strong className="text-slate-900">'नहीं'</strong> दर्ज होगा)</>
+            )}
           </span>
         </div>
         <button
@@ -138,7 +146,7 @@ export default function AadhaarDigitInput({
           onClick={() => onChange('')}
           className="px-2.5 py-1 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-[#0B3B60] shadow-xs active:scale-95 transition-all shrink-0 ml-2"
         >
-          + दर्ज करें
+          + नंबर दर्ज करें
         </button>
       </div>
     );

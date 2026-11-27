@@ -31,6 +31,7 @@ import {
 import {
   RELATIONSHIP_CODES,
   NATIONALITY_CODES,
+  OUTSIDE_INDIA_COUNTRY_CODES,
   GENDER_CODES,
   MARITAL_STATUS_CODES,
   RELIGION_CODES,
@@ -231,10 +232,10 @@ export default function MemberModal({
           merged.q14c_other_lang2 = langArr[1] || '';
         }
         
-        // Check if DOB is present and valid to lock age
+        // Check if full DOB is present and valid to lock age (partial DOB keeps age editable)
         if (merged.q4a_dob && merged.q4a_dob.trim() !== '') {
           const dobRes = parseAndValidateDob(merged.q4a_dob);
-          setIsAgeLocked(dobRes.isValid && dobRes.calculatedAge !== null);
+          setIsAgeLocked(dobRes.isValid && !dobRes.isPartial && dobRes.calculatedAge !== null);
         } else {
           setIsAgeLocked(false);
         }
@@ -519,6 +520,43 @@ export default function MemberModal({
     if (fVillage) saveRecentVillage(fVillage);
   };
 
+  // Helper: Outside India Country Selector (shared by Q.11, Q.12, Q.26, Q.27, Q.30, Q.34)
+  const renderCountrySelector = (curCountry, onSelectCountry) => {
+    const isCustom = Boolean(curCountry && !OUTSIDE_INDIA_COUNTRY_CODES.includes(curCountry));
+    const selectVal = isCustom
+      ? 'कोई अन्य देश (कृपया निर्दिष्ट करें)'
+      : (curCountry || 'नेपाल');
+    return (
+      <div className="space-y-2">
+        <div>
+          <label className="block text-[11px] font-bold text-slate-600 mb-0.5">देश चुनें (Country)</label>
+          <SearchableSelect
+            options={OUTSIDE_INDIA_COUNTRY_CODES}
+            value={selectVal}
+            onChange={(val) => {
+              if (val === 'कोई अन्य देश (कृपया निर्दिष्ट करें)') {
+                onSelectCountry('');
+              } else {
+                onSelectCountry(val);
+              }
+            }}
+            placeholder="-- देश चुनें --"
+            searchPlaceholder="देश खोजें (Nepal, USA, UK...)..."
+          />
+        </div>
+        {(selectVal === 'कोई अन्य देश (कृपया निर्दिष्ट करें)' || isCustom || curCountry === '') && (
+          <input
+            type="text"
+            value={isCustom ? curCountry : ''}
+            onChange={(e) => onSelectCountry(sanitizeText(e.target.value))}
+            placeholder="अन्य देश का नाम निर्दिष्ट करें"
+            className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white font-medium"
+          />
+        )}
+      </div>
+    );
+  };
+
   // Census Classification Flags (Strict Flowchart Compliance)
   const workCategory = Number(formData.q18_work_last_year); // 1 = Main, 2 = Marginal (3-6m), 3 = Marginal (<3m), 4 = Non-worker
   const isMainWorker = workCategory === 1;
@@ -528,6 +566,7 @@ export default function MemberModal({
   const requiresNonEconomicActivity = workCategory >= 2; // Codes 2, 3, 4 must answer Q.23 and Q.24
   const economicActivity = Number(formData.q19_economic_activity);
   const isNonAgriEconomicActivity = isWorker && economicActivity >= 3; // Codes 3-8 answer Q.20, Q.21, Q.22
+  const isOtherWorker = isWorker && economicActivity >= 4; // केवल अन्य कर्मी (कोड 4-8) के लिए प्र. 25 सक्रिय
 
   const isClass11Plus = Number(formData.q17a_highest_education) >= 11;
 
@@ -720,10 +759,10 @@ export default function MemberModal({
     if (errors.q4b_age) setErrors((prev) => ({ ...prev, q4b_age: undefined }));
   };
 
-  // Fast Numeric Keypad DOB input handler with auto-formatting DD/MM/YYYY and automatic Age lock
+  // Fast Numeric Keypad DOB input handler with auto-formatting DD/MM/YYYY, partial DOB support, and Age sync
   const handleNumericDobInput = (rawVal) => {
     const formatted = formatDobInput(rawVal);
-    
+
     if (formatted.length === 10) {
       const res = parseAndValidateDob(formatted);
       if (res.isValid && res.calculatedAge !== null) {
@@ -731,9 +770,10 @@ export default function MemberModal({
           const next = {
             ...prev,
             q4a_dob: res.formattedDob,
-            q4b_age: res.calculatedAge
+            q4b_age: (!res.isPartial || prev.q4b_age === '' || prev.q4b_age === undefined) ? res.calculatedAge : prev.q4b_age
           };
-          if (res.calculatedAge < 10) {
+          const effAge = Number(next.q4b_age);
+          if (!isNaN(effAge) && effAge < 10) {
             next.q5_marital_status = 1; // 1 - अविवाहित
             next.q6_age_at_marriage = '';
             next.q7_spouse_serial_no = '';
@@ -748,7 +788,7 @@ export default function MemberModal({
           }
           return next;
         });
-        setIsAgeLocked(true);
+        setIsAgeLocked(!res.isPartial);
         if (errors.q4a_dob || errors.q4b_age) {
           setErrors((prev) => ({ ...prev, q4a_dob: undefined, q4b_age: undefined }));
         }
@@ -764,6 +804,7 @@ export default function MemberModal({
       if (errors.q4a_dob) setErrors((prev) => ({ ...prev, q4a_dob: undefined }));
     } else {
       setFormData((prev) => ({ ...prev, q4a_dob: formatted }));
+      if (errors.q4a_dob) setErrors((prev) => ({ ...prev, q4a_dob: undefined }));
       setIsAgeLocked(false);
     }
   };
@@ -823,7 +864,7 @@ export default function MemberModal({
   };
 
   const handleVoterIdChange = (val) => {
-    const clean = sanitizeAlphanumeric(val).slice(0, 16);
+    const clean = sanitizeAlphanumeric(val).slice(0, 20);
     setFormData((prev) => ({ ...prev, q38_voter_id_epic: clean }));
     if (errors.q38_voter_id_epic) setErrors((prev) => ({ ...prev, q38_voter_id_epic: undefined }));
   };
@@ -894,11 +935,11 @@ export default function MemberModal({
         setActiveTab(0);
       } else if (validation.errors.q10a_sc_st || validation.errors.q11_father_serial_no || validation.errors.q12_mother_serial_no || validation.errors.q13b_disability_types) {
         setActiveTab(1);
-      } else if (validation.errors.q24_seeking_work) {
+      } else if (validation.errors.q24_seeking_work || validation.errors.q25_travel) {
         setActiveTab(3);
       } else if (validation.errors.q31_children_ever_born || validation.errors.q32_children_surviving || validation.errors.q33_children_born_last_year) {
         setActiveTab(tabs.findIndex(t => t.id === 'fertility'));
-      } else if (validation.errors.q36_mobile_number || validation.errors.q37_aadhaar_number || validation.errors.q38_voter_id_epic || validation.errors.q39_passport_number) {
+      } else if (validation.errors.q35_bank_accounts_count || validation.errors.q36_mobile_number || validation.errors.q37_aadhaar_number || validation.errors.q38_voter_id_epic || validation.errors.q39_passport_number) {
         setActiveTab(tabs.length - 1);
       }
       return;
@@ -925,6 +966,12 @@ export default function MemberModal({
         cleaned.q21_industry = '';
         cleaned.q22_worker_class = null;
       }
+      if (Number(cleaned.q19_economic_activity) < 4) {
+        // काश्तकार (1), खेतिहर मजदूर (2) और पारिवारिक उद्योग कर्मी (3) हेतु प्र. 25 लागू नहीं
+        cleaned.q25a_travel_distance_km = null;
+        cleaned.q25b_travel_time_min = null;
+        cleaned.q25c_travel_mode = null;
+      }
       if (wCat === 1) {
         // दीर्घकालिक कर्मी (कोड 1): प्र. 23 व 24 लागू नहीं
         cleaned.q23_non_economic_activity = null;
@@ -939,6 +986,12 @@ export default function MemberModal({
 
     // Keep SC/ST combined code consistent
     cleaned.q10a_sc_st = cleaned.q10a_sc === 1 ? 1 : (cleaned.q10b_st === 1 ? 2 : 3);
+
+    // Official rule: Q.33 (last 1 year birth) applies ONLY to currently married women (status === 2)
+    if (Number(cleaned.q3_gender) !== 2 || Number(cleaned.q5_marital_status) !== 2) {
+      cleaned.q33_children_born_last_year_female = 0;
+      cleaned.q33_children_born_last_year_male = 0;
+    }
 
     // Sync Q.14(b, c) individual inputs into q14b_other_languages array so RegisterBookView, Excel, and Supabase all receive them
     const otherLangList = [cleaned.q14b_other_lang1, cleaned.q14c_other_lang2]
@@ -1238,26 +1291,36 @@ export default function MemberModal({
               <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 shadow-sm space-y-2.5">
                 <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
                   
-                  {/* 4(क) Fast Numeric DOB Input */}
+                  {/* 4(क) Fast Numeric DOB Input + Partial DOB */}
                   <div>
-                    <label className="block text-xs sm:text-sm font-bold text-slate-700 mb-1">
-                      प्र. 4(क) जन्म तिथि (DD/MM/YYYY)
-                    </label>
+                    <div className="flex items-center justify-between mb-1 gap-1">
+                      <label className="block text-xs sm:text-sm font-bold text-slate-700">
+                        प्र. 4(क) जन्म तिथि
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => handleNumericDobInput('--/--/')}
+                        className="text-[10px] font-bold text-[#0B3B60] bg-blue-50 hover:bg-blue-100 border border-blue-200 px-1.5 py-0.5 rounded"
+                        title="केवल जन्म वर्ष भरने के लिए आंशिक प्रारूप (--/--/YYYY)"
+                      >
+                        केवल वर्ष?
+                      </button>
+                    </div>
                     <div className="relative">
                       <input
                         type="text"
-                        inputMode="numeric"
+                        inputMode="text"
                         maxLength={10}
                         value={formData.q4a_dob || ''}
                         onChange={(e) => handleNumericDobInput(e.target.value)}
-                        placeholder="DD/MM/YYYY"
+                        placeholder="DD/MM/YYYY या --/--/1965"
                         className={`w-full px-3.5 py-2.5 border rounded-xl text-sm sm:text-base font-mono font-bold bg-white focus:outline-none focus:ring-2 focus:ring-[#0B3B60]/20 focus:border-[#0B3B60] ${
                           errors.q4a_dob ? 'border-red-500 bg-red-50 text-red-900' : 'border-slate-300 text-slate-900'
                         }`}
                       />
                     </div>
                     <span className="text-[11px] text-slate-500 block mt-1">
-                      संख्यात्मक कीबोर्ड से 8 अंक (दिन/माह/वर्ष) लिखें
+                      पूरी तिथि (15081995) या आंशिक (--/--/1950) लिखें
                     </span>
                   </div>
 
@@ -1311,20 +1374,32 @@ export default function MemberModal({
 
               {/* Q.37 आधार संख्या (Aadhaar Number - 12 अंक त्वरित प्रविष्टि) */}
               <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 shadow-sm space-y-2 w-full max-w-full overflow-hidden">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between flex-wrap gap-1.5">
                   <label className="block text-xs sm:text-sm font-bold text-slate-900">
-                    प्र. 37 आधार संख्या (Aadhaar Number - 12 अंक)
+                    प्र. 37 आधार संख्या (12 अंक)
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => setFormData((prev) => ({
-                      ...prev,
-                      q37_aadhaar_number: prev.q37_aadhaar_number === 'नहीं' ? '' : 'नहीं'
-                    }))}
-                    className="text-xs text-[#0B3B60] font-bold underline hover:text-blue-900"
-                  >
-                    {formData.q37_aadhaar_number === 'नहीं' ? '+ आधार नंबर दर्ज करें' : 'आधार उपलब्ध नहीं'}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setFormData((prev) => ({
+                        ...prev,
+                        q37_aadhaar_number: prev.q37_aadhaar_number === 'हाँ (नंबर उपलब्ध नहीं)' ? '' : 'हाँ (नंबर उपलब्ध नहीं)'
+                      }))}
+                      className="text-[11px] text-amber-800 font-bold underline hover:text-amber-950"
+                    >
+                      {formData.q37_aadhaar_number === 'हाँ (नंबर उपलब्ध नहीं)' ? '+ नंबर दर्ज करें' : 'हाँ (नंबर अभी पास नहीं)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFormData((prev) => ({
+                        ...prev,
+                        q37_aadhaar_number: prev.q37_aadhaar_number === 'नहीं' ? '' : 'नहीं'
+                      }))}
+                      className="text-[11px] text-[#0B3B60] font-bold underline hover:text-blue-900"
+                    >
+                      {formData.q37_aadhaar_number === 'नहीं' ? '+ नंबर दर्ज करें' : 'आधार उपलब्ध नहीं'}
+                    </button>
+                  </div>
                 </div>
 
                 <AadhaarDigitInput
@@ -1743,6 +1818,15 @@ export default function MemberModal({
 
                 </div>
 
+                {formData.q10a_sc === 1 && ![1, 4, 5].includes(Number(formData.q9_religion)) && (
+                  <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-xl text-[11px] text-amber-950 font-semibold flex items-start gap-1.5">
+                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      आधिकारिक जनगणना नियम: अनुसूचित जाति (SC) केवल हिंदू, सिख और बौद्ध धर्मावलंबियों में हो सकती है, जबकि अनुसूचित जनजाति (ST) किसी भी धर्म में हो सकती है।
+                    </span>
+                  </div>
+                )}
+
                 {/* If SC or ST: Name & 3-digit Code */}
                 {(formData.q10a_sc === 1 || formData.q10b_st === 1) ? (
                   <div className="grid grid-cols-3 gap-2.5 pt-1 bg-amber-50/70 p-3 rounded-xl border border-amber-200">
@@ -1965,16 +2049,16 @@ export default function MemberModal({
 
                       <div>
                         <label className="block text-xs sm:text-sm font-bold text-slate-800 mb-1">
-                          पिता की जन्म तिथि (DD/MM/YYYY)
+                          पिता की जन्म तिथि (आंशिक मान्य)
                           {formData.q11_father_alive === false && <span className="text-[10px] text-slate-500 font-normal ml-1">(ऐच्छिक)</span>}
                         </label>
                         <input
                           type="text"
-                          inputMode="numeric"
+                          inputMode="text"
                           maxLength={10}
                           value={formData.q11_father_dob || ''}
                           onChange={(e) => setFormData({ ...formData, q11_father_dob: formatDobInput(e.target.value) })}
-                          placeholder="DD/MM/YYYY"
+                          placeholder="DD/MM/YYYY या --/--/1950"
                           className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-mono bg-white"
                         />
                       </div>
@@ -1986,11 +2070,11 @@ export default function MemberModal({
                       </div>
                     )}
 
-                    {/* पिता का जन्म स्थान (राज्य ➔ जिला ➔ गाँव/कस्बा) */}
+                    {/* पिता का जन्म स्थान (भारत में / भारत के बाहर) */}
                     <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-2.5">
                       <div className="flex items-center justify-between flex-wrap gap-1">
                         <label className="block text-xs sm:text-sm font-bold text-slate-900">
-                          पिता का जन्म स्थान (राज्य ➔ जिला ➔ गाँव/कस्बा)
+                          पिता का जन्म स्थान
                           {formData.q11_father_alive === false && <span className="text-[10px] text-slate-500 font-normal ml-1">(ऐच्छिक)</span>}
                         </label>
                         <span className="text-[11px] text-[#0B3B60] font-bold bg-sky-50 border border-sky-100 px-2 py-0.5 rounded truncate max-w-[220px]">
@@ -1998,99 +2082,159 @@ export default function MemberModal({
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {/* 1. राज्य Dropdown */}
-                        <div>
-                          <label className="block text-[11px] font-bold text-slate-600 mb-0.5">१. राज्य (State)</label>
-                          <SearchableSelect
-                            options={INDIAN_STATES}
-                            value={formData.q11_father_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)'}
-                            onChange={(newState) => {
-                              const districts = getDistrictsForState(newState);
-                              const newDistrict = districts[0] || '';
-                              setFormData((prev) => ({
-                                ...prev,
-                                q11_father_birth_state: newState,
-                                q11_father_birth_district: newDistrict,
-                                q11_father_birthplace: formatBirthplace(newState, newDistrict, prev.q11_father_birth_village)
-                              }));
-                            }}
-                            placeholder="-- राज्य चुनें --"
-                            searchPlaceholder="राज्य खोजें (UP, Rajasthan...)..."
-                          />
-                        </div>
-
-                        {/* 2. जिला Dropdown (Conditioned on State!) */}
-                        <div>
-                          <label className="block text-[11px] font-bold text-slate-600 mb-0.5">२. जिला (District)</label>
-                          <SearchableSelect
-                            options={getDistrictsForState(formData.q11_father_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)')}
-                            value={formData.q11_father_birth_district || 'मथुरा (Mathura)'}
-                            onChange={(newDistrict) => {
-                              setFormData((prev) => ({
-                                ...prev,
-                                q11_father_birth_district: newDistrict,
-                                q11_father_birthplace: formatBirthplace(prev.q11_father_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)', newDistrict, prev.q11_father_birth_village)
-                              }));
-                            }}
-                            placeholder="-- जिला चुनें --"
-                            searchPlaceholder="जिला खोजें (Mathura, Alwar...)..."
-                          />
-                        </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setFormData((prev) => {
+                            const st = prev.q11_father_birth_state === 'भारत के बाहर (Outside India)' ? 'उत्तर प्रदेश (Uttar Pradesh)' : (prev.q11_father_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)');
+                            const dist = prev.q11_father_birth_state === 'भारत के बाहर (Outside India)' ? (getDistrictsForState(st)[0] || 'मथुरा (Mathura)') : (prev.q11_father_birth_district || 'मथुरा (Mathura)');
+                            return { ...prev, q11_father_birth_state: st, q11_father_birth_district: dist, q11_father_birthplace: formatBirthplace(st, dist, prev.q11_father_birth_village) };
+                          })}
+                          className={`py-1.5 px-2 rounded-lg text-xs font-bold border ${
+                            formData.q11_father_birth_state !== 'भारत के बाहर (Outside India)'
+                              ? 'bg-[#0B3B60] text-white border-[#072F5F]'
+                              : 'bg-white text-slate-700 border-slate-300'
+                          }`}
+                        >
+                          भारत में
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFormData((prev) => ({
+                            ...prev,
+                            q11_father_birth_state: 'भारत के बाहर (Outside India)',
+                            q11_father_birth_district: 'नेपाल',
+                            q11_father_birth_village: '',
+                            q11_father_birthplace: formatBirthplace('भारत के बाहर (Outside India)', 'नेपाल', '')
+                          }))}
+                          className={`py-1.5 px-2 rounded-lg text-xs font-bold border ${
+                            formData.q11_father_birth_state === 'भारत के बाहर (Outside India)'
+                              ? 'bg-[#0B3B60] text-white border-[#072F5F]'
+                              : 'bg-white text-slate-700 border-slate-300'
+                          }`}
+                        >
+                          भारत के बाहर
+                        </button>
                       </div>
 
-                      {/* 3. गाँव / कस्बा / तहसील */}
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-0.5">३. गाँव / कस्बा / तहसील (Village / Town)</label>
-                        <input
-                          type="text"
-                          value={formData.q11_father_birth_village || ''}
-                          onChange={(e) => {
-                            const v = sanitizeText(e.target.value);
-                            setFormData((prev) => ({
-                              ...prev,
-                              q11_father_birth_village: v,
-                              q11_father_birthplace: formatBirthplace(prev.q11_father_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)', prev.q11_father_birth_district || 'मथुरा (Mathura)', v)
-                            }));
-                          }}
-                          placeholder="गाँव या कस्बे का नाम दर्ज करें (अथवा नीचे से चुनें)"
-                          className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white font-medium"
-                        />
-                        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-1">
-                          {LOCAL_VILLAGE_SUGGESTIONS.slice(0, 6).map((sug) => (
-                            <button
-                              key={sug}
-                              type="button"
-                              onClick={() => {
-                                const val = sug.includes('Here') ? 'इसी गांव में' : sug;
+                      {formData.q11_father_birth_state === 'भारत के बाहर (Outside India)' ? (
+                        renderCountrySelector(formData.q11_father_birth_district, (country) => {
+                          setFormData((prev) => ({
+                            ...prev,
+                            q11_father_birth_state: 'भारत के बाहर (Outside India)',
+                            q11_father_birth_district: country,
+                            q11_father_birth_village: '',
+                            q11_father_birthplace: formatBirthplace('भारत के बाहर (Outside India)', country, '')
+                          }));
+                        })
+                      ) : (
+                        <>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {/* 1. राज्य Dropdown */}
+                            <div>
+                              <label className="block text-[11px] font-bold text-slate-600 mb-0.5">१. राज्य (State)</label>
+                              <SearchableSelect
+                                options={INDIAN_STATES}
+                                value={formData.q11_father_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)'}
+                                onChange={(newState) => {
+                                  const districts = getDistrictsForState(newState);
+                                  const newDistrict = districts[0] || '';
+                                  setFormData((prev) => ({
+                                    ...prev,
+                                    q11_father_birth_state: newState,
+                                    q11_father_birth_district: newDistrict,
+                                    q11_father_birthplace: formatBirthplace(newState, newDistrict, prev.q11_father_birth_village)
+                                  }));
+                                }}
+                                placeholder="-- राज्य चुनें --"
+                                searchPlaceholder="राज्य खोजें (UP, Rajasthan...)..."
+                              />
+                            </div>
+
+                            {/* 2. जिला Dropdown (Conditioned on State!) */}
+                            <div>
+                              <label className="block text-[11px] font-bold text-slate-600 mb-0.5">२. जिला (District)</label>
+                              <SearchableSelect
+                                options={getDistrictsForState(formData.q11_father_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)')}
+                                value={formData.q11_father_birth_district || 'मथुरा (Mathura)'}
+                                onChange={(newDistrict) => {
+                                  setFormData((prev) => ({
+                                    ...prev,
+                                    q11_father_birth_district: newDistrict,
+                                    q11_father_birthplace: formatBirthplace(prev.q11_father_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)', newDistrict, prev.q11_father_birth_village)
+                                  }));
+                                }}
+                                placeholder="-- जिला चुनें --"
+                                searchPlaceholder="जिला खोजें (Mathura, Alwar...)..."
+                              />
+                            </div>
+                          </div>
+
+                          {/* 3. गाँव / कस्बा / तहसील */}
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-600 mb-0.5">३. गाँव / कस्बा / तहसील (Village / Town)</label>
+                            <input
+                              type="text"
+                              value={formData.q11_father_birth_village || ''}
+                              onChange={(e) => {
+                                const v = sanitizeText(e.target.value);
                                 setFormData((prev) => ({
                                   ...prev,
-                                  q11_father_birth_village: val,
-                                  q11_father_birthplace: formatBirthplace(prev.q11_father_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)', prev.q11_father_birth_district || 'मथुरा (Mathura)', val)
+                                  q11_father_birth_village: v,
+                                  q11_father_birthplace: formatBirthplace(prev.q11_father_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)', prev.q11_father_birth_district || 'मथुरा (Mathura)', v)
                                 }));
                               }}
-                              className="text-[10px] px-2 py-0.5 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-full text-slate-700 whitespace-nowrap active:scale-95 transition-all"
-                            >
-                              {sug}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
+                              placeholder="गाँव या कस्बे का नाम दर्ज करें (अथवा नीचे से चुनें)"
+                              className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white font-medium"
+                            />
+                            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-1">
+                              {LOCAL_VILLAGE_SUGGESTIONS.slice(0, 6).map((sug) => (
+                                <button
+                                  key={sug}
+                                  type="button"
+                                  onClick={() => {
+                                    const val = sug.includes('Here') ? 'इसी गांव में' : sug;
+                                    setFormData((prev) => ({
+                                      ...prev,
+                                      q11_father_birth_village: val,
+                                      q11_father_birthplace: formatBirthplace(prev.q11_father_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)', prev.q11_father_birth_district || 'मथुरा (Mathura)', val)
+                                    }));
+                                  }}
+                                  className="text-[10px] px-2 py-0.5 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-full text-slate-700 whitespace-nowrap active:scale-95 transition-all"
+                                >
+                                  {sug}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </>
+                      )}
                     </div>
 
-                      <div>
-                        <label className="block text-xs sm:text-sm font-bold text-slate-800 mb-1">
-                          पिता का धर्म
-                        </label>
-                        <select
-                          value={formData.q11_father_religion || formData.q9_religion || 1}
-                          onChange={(e) => setFormData({ ...formData, q11_father_religion: Number(e.target.value) })}
-                          className="w-full px-2.5 py-2 border border-slate-300 rounded-xl text-xs sm:text-sm bg-white font-semibold"
-                        >
-                          {RELIGION_CODES.map((r) => (
-                            <option key={r.code} value={r.code}>{r.label}</option>
-                          ))}
-                        </select>
+                      <div className="space-y-2">
+                        <div>
+                          <label className="block text-xs sm:text-sm font-bold text-slate-800 mb-1">
+                            पिता का धर्म
+                          </label>
+                          <select
+                            value={formData.q11_father_religion || formData.q9_religion || 1}
+                            onChange={(e) => setFormData({ ...formData, q11_father_religion: Number(e.target.value) })}
+                            className="w-full px-2.5 py-2 border border-slate-300 rounded-xl text-xs sm:text-sm bg-white font-semibold"
+                          >
+                            {RELIGION_CODES.map((r) => (
+                              <option key={r.code} value={r.code}>{r.label}</option>
+                            ))}
+                          </select>
+                        </div>
+                        {Number(formData.q11_father_religion || formData.q9_religion) === 7 && (
+                          <input
+                            type="text"
+                            value={formData.q11_father_religion_other || ''}
+                            onChange={(e) => setFormData({ ...formData, q11_father_religion_other: sanitizeText(e.target.value) })}
+                            placeholder="अन्य धर्म का नाम लिखें"
+                            className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white font-medium"
+                          />
+                        )}
                       </div>
                     </div>
                 )}
@@ -2256,16 +2400,16 @@ export default function MemberModal({
 
                       <div>
                         <label className="block text-xs sm:text-sm font-bold text-slate-800 mb-1">
-                          माता की जन्म तिथि (DD/MM/YYYY)
+                          माता की जन्म तिथि (आंशिक मान्य)
                           {formData.q12_mother_alive === false && <span className="text-[10px] text-slate-500 font-normal ml-1">(ऐच्छिक)</span>}
                         </label>
                         <input
                           type="text"
-                          inputMode="numeric"
+                          inputMode="text"
                           maxLength={10}
                           value={formData.q12_mother_dob || ''}
                           onChange={(e) => setFormData({ ...formData, q12_mother_dob: formatDobInput(e.target.value) })}
-                          placeholder="DD/MM/YYYY"
+                          placeholder="DD/MM/YYYY या --/--/1955"
                           className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-mono bg-white"
                         />
                       </div>
@@ -2277,11 +2421,11 @@ export default function MemberModal({
                       </div>
                     )}
 
-                    {/* माता का जन्म स्थान (राज्य ➔ जिला ➔ गाँव/मायका) */}
+                    {/* माता का जन्म स्थान (भारत में / भारत के बाहर) */}
                     <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-2.5">
                       <div className="flex items-center justify-between flex-wrap gap-1">
                         <label className="block text-xs sm:text-sm font-bold text-slate-900">
-                          माता का जन्म स्थान (राज्य ➔ जिला ➔ गाँव/मायका)
+                          माता का जन्म स्थान
                           {formData.q12_mother_alive === false && <span className="text-[10px] text-slate-500 font-normal ml-1">(ऐच्छिक)</span>}
                         </label>
                         <span className="text-[11px] text-[#0B3B60] font-bold bg-sky-50 border border-sky-100 px-2 py-0.5 rounded truncate max-w-[220px]">
@@ -2289,99 +2433,159 @@ export default function MemberModal({
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {/* 1. राज्य Dropdown */}
-                        <div>
-                          <label className="block text-[11px] font-bold text-slate-600 mb-0.5">१. राज्य (State)</label>
-                          <SearchableSelect
-                            options={INDIAN_STATES}
-                            value={formData.q12_mother_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)'}
-                            onChange={(newState) => {
-                              const districts = getDistrictsForState(newState);
-                              const newDistrict = districts[0] || '';
-                              setFormData((prev) => ({
-                                ...prev,
-                                q12_mother_birth_state: newState,
-                                q12_mother_birth_district: newDistrict,
-                                q12_mother_birthplace: formatBirthplace(newState, newDistrict, prev.q12_mother_birth_village)
-                              }));
-                            }}
-                            placeholder="-- राज्य चुनें --"
-                            searchPlaceholder="राज्य खोजें (UP, Rajasthan...)..."
-                          />
-                        </div>
-
-                        {/* 2. जिला Dropdown (Conditioned on State!) */}
-                        <div>
-                          <label className="block text-[11px] font-bold text-slate-600 mb-0.5">२. जिला (District)</label>
-                          <SearchableSelect
-                            options={getDistrictsForState(formData.q12_mother_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)')}
-                            value={formData.q12_mother_birth_district || 'मथुरा (Mathura)'}
-                            onChange={(newDistrict) => {
-                              setFormData((prev) => ({
-                                ...prev,
-                                q12_mother_birth_district: newDistrict,
-                                q12_mother_birthplace: formatBirthplace(prev.q12_mother_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)', newDistrict, prev.q12_mother_birth_village)
-                              }));
-                            }}
-                            placeholder="-- जिला चुनें --"
-                            searchPlaceholder="जिला खोजें (Mathura, Alwar...)..."
-                          />
-                        </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setFormData((prev) => {
+                            const st = prev.q12_mother_birth_state === 'भारत के बाहर (Outside India)' ? 'उत्तर प्रदेश (Uttar Pradesh)' : (prev.q12_mother_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)');
+                            const dist = prev.q12_mother_birth_state === 'भारत के बाहर (Outside India)' ? (getDistrictsForState(st)[0] || 'मथुरा (Mathura)') : (prev.q12_mother_birth_district || 'मथुरा (Mathura)');
+                            return { ...prev, q12_mother_birth_state: st, q12_mother_birth_district: dist, q12_mother_birthplace: formatBirthplace(st, dist, prev.q12_mother_birth_village) };
+                          })}
+                          className={`py-1.5 px-2 rounded-lg text-xs font-bold border ${
+                            formData.q12_mother_birth_state !== 'भारत के बाहर (Outside India)'
+                              ? 'bg-[#0B3B60] text-white border-[#072F5F]'
+                              : 'bg-white text-slate-700 border-slate-300'
+                          }`}
+                        >
+                          भारत में
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFormData((prev) => ({
+                            ...prev,
+                            q12_mother_birth_state: 'भारत के बाहर (Outside India)',
+                            q12_mother_birth_district: 'नेपाल',
+                            q12_mother_birth_village: '',
+                            q12_mother_birthplace: formatBirthplace('भारत के बाहर (Outside India)', 'नेपाल', '')
+                          }))}
+                          className={`py-1.5 px-2 rounded-lg text-xs font-bold border ${
+                            formData.q12_mother_birth_state === 'भारत के बाहर (Outside India)'
+                              ? 'bg-[#0B3B60] text-white border-[#072F5F]'
+                              : 'bg-white text-slate-700 border-slate-300'
+                          }`}
+                        >
+                          भारत के बाहर
+                        </button>
                       </div>
 
-                      {/* 3. गाँव / मायका / कस्बा */}
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-0.5">३. गाँव / मायका / कस्बा (Village / Town)</label>
-                        <input
-                          type="text"
-                          value={formData.q12_mother_birth_village || ''}
-                          onChange={(e) => {
-                            const v = sanitizeText(e.target.value);
-                            setFormData((prev) => ({
-                              ...prev,
-                              q12_mother_birth_village: v,
-                              q12_mother_birthplace: formatBirthplace(prev.q12_mother_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)', prev.q12_mother_birth_district || 'मथुरा (Mathura)', v)
-                            }));
-                          }}
-                          placeholder="माता का मायका / गाँव दर्ज करें (अथवा नीचे से चुनें)"
-                          className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white font-medium"
-                        />
-                        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-1">
-                          {LOCAL_VILLAGE_SUGGESTIONS.slice(0, 6).map((sug) => (
-                            <button
-                              key={sug}
-                              type="button"
-                              onClick={() => {
-                                const val = sug.includes('Here') ? 'इसी गांव में' : sug;
+                      {formData.q12_mother_birth_state === 'भारत के बाहर (Outside India)' ? (
+                        renderCountrySelector(formData.q12_mother_birth_district, (country) => {
+                          setFormData((prev) => ({
+                            ...prev,
+                            q12_mother_birth_state: 'भारत के बाहर (Outside India)',
+                            q12_mother_birth_district: country,
+                            q12_mother_birth_village: '',
+                            q12_mother_birthplace: formatBirthplace('भारत के बाहर (Outside India)', country, '')
+                          }));
+                        })
+                      ) : (
+                        <>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {/* 1. राज्य Dropdown */}
+                            <div>
+                              <label className="block text-[11px] font-bold text-slate-600 mb-0.5">१. राज्य (State)</label>
+                              <SearchableSelect
+                                options={INDIAN_STATES}
+                                value={formData.q12_mother_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)'}
+                                onChange={(newState) => {
+                                  const districts = getDistrictsForState(newState);
+                                  const newDistrict = districts[0] || '';
+                                  setFormData((prev) => ({
+                                    ...prev,
+                                    q12_mother_birth_state: newState,
+                                    q12_mother_birth_district: newDistrict,
+                                    q12_mother_birthplace: formatBirthplace(newState, newDistrict, prev.q12_mother_birth_village)
+                                  }));
+                                }}
+                                placeholder="-- राज्य चुनें --"
+                                searchPlaceholder="राज्य खोजें (UP, Rajasthan...)..."
+                              />
+                            </div>
+
+                            {/* 2. जिला Dropdown (Conditioned on State!) */}
+                            <div>
+                              <label className="block text-[11px] font-bold text-slate-600 mb-0.5">२. जिला (District)</label>
+                              <SearchableSelect
+                                options={getDistrictsForState(formData.q12_mother_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)')}
+                                value={formData.q12_mother_birth_district || 'मथुरा (Mathura)'}
+                                onChange={(newDistrict) => {
+                                  setFormData((prev) => ({
+                                    ...prev,
+                                    q12_mother_birth_district: newDistrict,
+                                    q12_mother_birthplace: formatBirthplace(prev.q12_mother_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)', newDistrict, prev.q12_mother_birth_village)
+                                  }));
+                                }}
+                                placeholder="-- जिला चुनें --"
+                                searchPlaceholder="जिला खोजें (Mathura, Alwar...)..."
+                              />
+                            </div>
+                          </div>
+
+                          {/* 3. गाँव / मायका / कस्बा */}
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-600 mb-0.5">३. गाँव / मायका / कस्बा (Village / Town)</label>
+                            <input
+                              type="text"
+                              value={formData.q12_mother_birth_village || ''}
+                              onChange={(e) => {
+                                const v = sanitizeText(e.target.value);
                                 setFormData((prev) => ({
                                   ...prev,
-                                  q12_mother_birth_village: val,
-                                  q12_mother_birthplace: formatBirthplace(prev.q12_mother_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)', prev.q12_mother_birth_district || 'मथुरा (Mathura)', val)
+                                  q12_mother_birth_village: v,
+                                  q12_mother_birthplace: formatBirthplace(prev.q12_mother_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)', prev.q12_mother_birth_district || 'मथुरा (Mathura)', v)
                                 }));
                               }}
-                              className="text-[10px] px-2 py-0.5 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-full text-slate-700 whitespace-nowrap active:scale-95 transition-all"
-                            >
-                              {sug}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
+                              placeholder="माता का मायका / गाँव दर्ज करें (अथवा नीचे से चुनें)"
+                              className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white font-medium"
+                            />
+                            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-1">
+                              {LOCAL_VILLAGE_SUGGESTIONS.slice(0, 6).map((sug) => (
+                                <button
+                                  key={sug}
+                                  type="button"
+                                  onClick={() => {
+                                    const val = sug.includes('Here') ? 'इसी गांव में' : sug;
+                                    setFormData((prev) => ({
+                                      ...prev,
+                                      q12_mother_birth_village: val,
+                                      q12_mother_birthplace: formatBirthplace(prev.q12_mother_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)', prev.q12_mother_birth_district || 'मथुरा (Mathura)', val)
+                                    }));
+                                  }}
+                                  className="text-[10px] px-2 py-0.5 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-full text-slate-700 whitespace-nowrap active:scale-95 transition-all"
+                                >
+                                  {sug}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </>
+                      )}
                     </div>
 
-                      <div>
-                        <label className="block text-xs sm:text-sm font-bold text-slate-800 mb-1">
-                          माता का धर्म
-                        </label>
-                        <select
-                          value={formData.q12_mother_religion || formData.q9_religion || 1}
-                          onChange={(e) => setFormData({ ...formData, q12_mother_religion: Number(e.target.value) })}
-                          className="w-full px-2.5 py-2 border border-slate-300 rounded-xl text-xs sm:text-sm bg-white font-semibold"
-                        >
-                          {RELIGION_CODES.map((r) => (
-                            <option key={r.code} value={r.code}>{r.label}</option>
-                          ))}
-                        </select>
+                      <div className="space-y-2">
+                        <div>
+                          <label className="block text-xs sm:text-sm font-bold text-slate-800 mb-1">
+                            माता का धर्म
+                          </label>
+                          <select
+                            value={formData.q12_mother_religion || formData.q9_religion || 1}
+                            onChange={(e) => setFormData({ ...formData, q12_mother_religion: Number(e.target.value) })}
+                            className="w-full px-2.5 py-2 border border-slate-300 rounded-xl text-xs sm:text-sm bg-white font-semibold"
+                          >
+                            {RELIGION_CODES.map((r) => (
+                              <option key={r.code} value={r.code}>{r.label}</option>
+                            ))}
+                          </select>
+                        </div>
+                        {Number(formData.q12_mother_religion || formData.q9_religion) === 7 && (
+                          <input
+                            type="text"
+                            value={formData.q12_mother_religion_other || ''}
+                            onChange={(e) => setFormData({ ...formData, q12_mother_religion_other: sanitizeText(e.target.value) })}
+                            placeholder="अन्य धर्म का नाम लिखें"
+                            className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white font-medium"
+                          />
+                        )}
                       </div>
                     </div>
                 )}
@@ -3104,57 +3308,147 @@ export default function MemberModal({
                         </div>
                       )}
 
-                      {/* Q.25 कार्यस्थल तक यात्रा */}
-                      <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-xs space-y-2">
-                        <label className="block text-xs sm:text-sm font-bold text-slate-900">
-                          प्र. 25(ग) कार्यस्थल तक यात्रा का साधन
-                        </label>
-                        <div className="relative">
-                          <select
-                            value={formData.q25c_travel_mode}
-                            onChange={(e) => setFormData({ ...formData, q25c_travel_mode: Number(e.target.value) })}
-                            className="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold text-slate-800 bg-white appearance-none pr-8 text-xs sm:text-sm"
-                          >
-                            {COMMUTE_MODE_CODES.map((cm) => (
-                              <option key={cm.code} value={cm.code}>
-                                {cm.label}
-                              </option>
-                            ))}
-                          </select>
-                          <ChevronDown className="w-4 h-4 text-slate-400 absolute right-2.5 top-2.5 pointer-events-none" />
-                        </div>
+                      {/* Q.25 कार्यस्थल तक यात्रा — केवल अन्य कर्मी (कोड 4-8) हेतु */}
+                      {isOtherWorker ? (
+                        <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-xs space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <label className="block text-xs sm:text-sm font-bold text-slate-900">
+                              प्र. 25 कार्यस्थल तक यात्रा का विवरण (अन्य कर्मी हेतु)
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFormData((prev) => ({
+                                  ...prev,
+                                  q25a_travel_distance_km: '0',
+                                  q25b_travel_time_min: '0',
+                                  q25c_travel_mode: 1
+                                }));
+                                if (errors.q25_travel) setErrors((prev) => ({ ...prev, q25_travel: undefined }));
+                              }}
+                              className="text-[10px] font-bold text-[#0B3B60] bg-blue-50 hover:bg-blue-100 border border-blue-200 px-2 py-0.5 rounded-md active:scale-95 transition-all"
+                            >
+                              0 किमी • पैदल सेट करें
+                            </button>
+                          </div>
 
-                        {formData.q25c_travel_mode > 0 && (
-                          <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100">
+                          {/* 25(क) दूरी व समय (hh:mm) */}
+                          <div className="grid grid-cols-3 gap-2">
                             <div>
                               <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
-                                प्र. 25(क) दूरी (किमी)
+                                25(क) दूरी (किमी)
                               </label>
                               <input
                                 type="text"
                                 inputMode="numeric"
-                                value={formData.q25a_travel_distance_km}
-                                onChange={(e) => setFormData({ ...formData, q25a_travel_distance_km: sanitizeNumeric(e.target.value) })}
-                                placeholder="किमी"
-                                className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white font-bold"
+                                value={formData.q25a_travel_distance_km ?? ''}
+                                onChange={(e) => {
+                                  const distVal = sanitizeNumeric(e.target.value);
+                                  setFormData((prev) => ({
+                                    ...prev,
+                                    q25a_travel_distance_km: distVal,
+                                    q25c_travel_mode: distVal !== '' ? (prev.q25c_travel_mode || 1) : 0
+                                  }));
+                                  if (errors.q25_travel) setErrors((prev) => ({ ...prev, q25_travel: undefined }));
+                                }}
+                                placeholder="0, 5..."
+                                className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white font-bold font-mono"
                               />
                             </div>
-                            <div>
-                              <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
-                                प्र. 25(ख) समय (मिनट)
-                              </label>
-                              <input
-                                type="text"
-                                inputMode="numeric"
-                                value={formData.q25b_travel_time_min}
-                                onChange={(e) => setFormData({ ...formData, q25b_travel_time_min: sanitizeNumeric(e.target.value) })}
-                                placeholder="मिनट"
-                                className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white font-bold"
-                              />
+                            {(() => {
+                              const rawMin = formData.q25b_travel_time_min;
+                              const hasMin = rawMin !== '' && rawMin !== null && rawMin !== undefined && !isNaN(Number(rawMin));
+                              const totalMin = hasMin ? Math.max(0, Number(rawMin)) : 0;
+                              const hrs = hasMin ? Math.floor(totalMin / 60) : '';
+                              const mins = hasMin ? (totalMin % 60) : '';
+                              return (
+                                <>
+                                  <div>
+                                    <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
+                                      समय (घंटे hh)
+                                    </label>
+                                    <input
+                                      type="text"
+                                      inputMode="numeric"
+                                      maxLength={2}
+                                      value={hrs}
+                                      onChange={(e) => {
+                                        const h = Math.min(23, parseInt(sanitizeNumeric(e.target.value) || '0', 10));
+                                        const m = hasMin ? (totalMin % 60) : 0;
+                                        setFormData((prev) => ({ ...prev, q25b_travel_time_min: String(h * 60 + m) }));
+                                        if (errors.q25_travel) setErrors((prev) => ({ ...prev, q25_travel: undefined }));
+                                      }}
+                                      placeholder="00"
+                                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white font-bold font-mono"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
+                                      समय (मिनट mm)
+                                    </label>
+                                    <input
+                                      type="text"
+                                      inputMode="numeric"
+                                      maxLength={2}
+                                      value={mins}
+                                      onChange={(e) => {
+                                        const m = Math.min(59, parseInt(sanitizeNumeric(e.target.value) || '0', 10));
+                                        const h = hasMin ? Math.floor(totalMin / 60) : 0;
+                                        setFormData((prev) => ({ ...prev, q25b_travel_time_min: String(h * 60 + m) }));
+                                        if (errors.q25_travel) setErrors((prev) => ({ ...prev, q25_travel: undefined }));
+                                      }}
+                                      placeholder="00"
+                                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white font-bold font-mono"
+                                    />
+                                  </div>
+                                </>
+                              );
+                            })()}
+                          </div>
+
+                          {/* 25(ख) यात्रा का साधन (दूरी भरने के बाद सक्रिय, 0 किमी पर भी अनिवार्य) */}
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-800 mb-1">
+                              प्र. 25(ख) कार्यस्थल तक यात्रा का साधन
+                              {(formData.q25a_travel_distance_km === '' || formData.q25a_travel_distance_km === null || formData.q25a_travel_distance_km === undefined) && (
+                                <span className="text-[10px] text-amber-700 font-normal ml-1">(पहले ऊपर दूरी लिखें)</span>
+                              )}
+                            </label>
+                            <div className="relative">
+                              <select
+                                value={formData.q25c_travel_mode ?? ''}
+                                disabled={formData.q25a_travel_distance_km === '' || formData.q25a_travel_distance_km === null || formData.q25a_travel_distance_km === undefined}
+                                onChange={(e) => {
+                                  setFormData({ ...formData, q25c_travel_mode: e.target.value === '' ? '' : Number(e.target.value) });
+                                  if (errors.q25_travel) setErrors((prev) => ({ ...prev, q25_travel: undefined }));
+                                }}
+                                className="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold text-slate-800 bg-white appearance-none pr-8 text-xs sm:text-sm disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+                              >
+                                <option value="">-- यात्रा का साधन चुनें --</option>
+                                {COMMUTE_MODE_CODES
+                                  .filter((cm) => cm.code >= 1 || Number(formData.q25c_travel_mode) === 0)
+                                  .map((cm) => (
+                                    <option key={cm.code} value={cm.code}>
+                                      {cm.label}
+                                    </option>
+                                  ))}
+                              </select>
+                              <ChevronDown className="w-4 h-4 text-slate-400 absolute right-2.5 top-2.5 pointer-events-none" />
                             </div>
                           </div>
-                        )}
-                      </div>
+
+                          {errors.q25_travel && (
+                            <p className="text-[11px] font-semibold text-red-600 flex items-center gap-1">
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                              <span>{errors.q25_travel}</span>
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="p-2.5 bg-slate-100 border border-slate-200 rounded-xl text-[11px] text-slate-600">
+                          आधिकारिक नियम: <strong>प्र. 25 (कार्यस्थल तक यात्रा)</strong> केवल "अन्य कर्मी (कोड 4–8)" के लिए लागू है (काश्तकार, खेतिहर मजदूर व पारिवारिक उद्योग कर्मी हेतु नहीं)।
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -3307,16 +3601,40 @@ export default function MemberModal({
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 gap-1.5">
+                <div className="grid grid-cols-3 gap-1.5">
                   {[
-                    { code: 'here', label: '1 - इसी गांव में (गणना स्थल)' },
-                    { code: 'india', label: '2 - अन्यत्र (अन्य गांव / जिला / राज्य)' }
+                    { code: 'here', label: '1 - इसी गांव में' },
+                    { code: 'india', label: '2 - भारत में अन्यत्र' },
+                    { code: 'outside', label: '3 - भारत के बाहर' }
                   ].map((item) => (
                     <button
                       key={item.code}
                       type="button"
-                      onClick={() => setFormData({ ...formData, q26_birth_place_type: item.code })}
-                      className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold min-h-[42px] border ${
+                      onClick={() => setFormData((prev) => {
+                        if (item.code === 'outside') {
+                          return {
+                            ...prev,
+                            q26_birth_place_type: 'outside',
+                            q26_birth_state: 'भारत के बाहर (Outside India)',
+                            q26_birth_district: prev.q26_birth_state === 'भारत के बाहर (Outside India)' ? (prev.q26_birth_district || 'नेपाल') : 'नेपाल',
+                            q26_birth_village: '',
+                            q26_birth_place_details: formatBirthplace('भारत के बाहर (Outside India)', prev.q26_birth_state === 'भारत के बाहर (Outside India)' ? (prev.q26_birth_district || 'नेपाल') : 'नेपाल', '')
+                          };
+                        }
+                        if (item.code === 'india') {
+                          const st = prev.q26_birth_state === 'भारत के बाहर (Outside India)' ? 'उत्तर प्रदेश (Uttar Pradesh)' : (prev.q26_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)');
+                          const dist = prev.q26_birth_state === 'भारत के बाहर (Outside India)' ? (getDistrictsForState(st)[0] || 'मथुरा (Mathura)') : (prev.q26_birth_district || 'मथुरा (Mathura)');
+                          return {
+                            ...prev,
+                            q26_birth_place_type: 'india',
+                            q26_birth_state: st,
+                            q26_birth_district: dist,
+                            q26_birth_place_details: formatBirthplace(st, dist, prev.q26_birth_village)
+                          };
+                        }
+                        return { ...prev, q26_birth_place_type: 'here' };
+                      })}
+                      className={`py-2.5 px-2 rounded-xl text-xs font-bold min-h-[42px] border ${
                         formData.q26_birth_place_type === item.code
                           ? 'bg-[#0B3B60] text-white border-[#072F5F]'
                           : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
@@ -3326,6 +3644,21 @@ export default function MemberModal({
                     </button>
                   ))}
                 </div>
+
+                {formData.q26_birth_place_type === 'outside' && (
+                  <div className="pt-2 border-t border-slate-200 space-y-2 bg-slate-50/70 p-2.5 rounded-xl">
+                    {renderCountrySelector(formData.q26_birth_district, (country) => {
+                      setFormData((prev) => ({
+                        ...prev,
+                        q26_birth_place_type: 'outside',
+                        q26_birth_state: 'भारत के बाहर (Outside India)',
+                        q26_birth_district: country,
+                        q26_birth_village: '',
+                        q26_birth_place_details: formatBirthplace('भारत के बाहर (Outside India)', country, '')
+                      }));
+                    })}
+                  </div>
+                )}
 
                 {formData.q26_birth_place_type === 'india' && (
                   <div className="pt-2 border-t border-slate-200 space-y-2.5 bg-slate-50/70 p-2.5 rounded-xl">
@@ -3449,12 +3782,6 @@ export default function MemberModal({
                         ))}
                       </div>
                     </div>
-                    {errors.q13b_disability_types && (
-                      <p className="text-xs text-red-600 font-semibold flex items-center gap-1">
-                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                        <span>{errors.q13b_disability_types}</span>
-                      </p>
-                    )}
                   </div>
                 )}
               </div>
@@ -3519,11 +3846,12 @@ export default function MemberModal({
                   </div>
                 )}
 
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                   {[
                     { code: 'here', label: '1 - जन्म से यहीं' },
                     { code: 'rural', label: '2 - अन्य ग्रामीण' },
-                    { code: 'urban', label: '3 - अन्य शहरी' }
+                    { code: 'urban', label: '3 - अन्य शहरी' },
+                    { code: 'outside', label: '4 - भारत के बाहर' }
                   ].map((item) => (
                     <button
                       key={item.code}
@@ -3533,6 +3861,17 @@ export default function MemberModal({
                           const next = { ...prev, q27_last_residence_type: item.code };
                           if (item.code === 'rural') next.q27b_rural_urban = 1;
                           if (item.code === 'urban') next.q27b_rural_urban = 2;
+                          if (item.code === 'outside') {
+                            const c = prev.q27_last_residence_state === 'भारत के बाहर (Outside India)' ? (prev.q27_last_residence_district || 'नेपाल') : 'नेपाल';
+                            next.q27_last_residence_state = 'भारत के बाहर (Outside India)';
+                            next.q27_last_residence_district = c;
+                            next.q27_last_residence_village = '';
+                            next.q27_last_residence_details = formatBirthplace('भारत के बाहर (Outside India)', c, '');
+                          } else if (item.code !== 'here' && prev.q27_last_residence_state === 'भारत के बाहर (Outside India)') {
+                            next.q27_last_residence_state = 'उत्तर प्रदेश (Uttar Pradesh)';
+                            next.q27_last_residence_district = 'मथुरा (Mathura)';
+                            next.q27_last_residence_details = formatBirthplace('उत्तर प्रदेश (Uttar Pradesh)', 'मथुरा (Mathura)', prev.q27_last_residence_village);
+                          }
                           if (item.code !== 'here') {
                             if (!next.q28_migration_reason && (isBahu || isMarriedFemale)) {
                               next.q28_migration_reason = 4; // विवाह
@@ -3545,7 +3884,7 @@ export default function MemberModal({
                           return next;
                         });
                       }}
-                      className={`py-2.5 px-2 rounded-xl text-xs sm:text-sm font-bold min-h-[42px] border ${
+                      className={`py-2.5 px-2 rounded-xl text-xs font-bold min-h-[42px] border ${
                         formData.q27_last_residence_type === item.code
                           ? 'bg-[#0B3B60] text-white border-[#072F5F]'
                           : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
@@ -3558,50 +3897,63 @@ export default function MemberModal({
 
                 {formData.q27_last_residence_type !== 'here' && (
                   <div className="pt-2 border-t border-slate-200 space-y-2.5 bg-slate-50/70 p-2.5 rounded-xl">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {/* पूर्व निवास राज्य */}
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
-                          1. पूर्व निवास राज्य
-                        </label>
-                        <SearchableSelect
-                          options={INDIAN_STATES}
-                          value={formData.q27_last_residence_state || 'उत्तर प्रदेश (Uttar Pradesh)'}
-                          onChange={(newState) => {
-                            const availableDistricts = getDistrictsForState(newState);
-                            const newDistrict = availableDistricts[0] || '';
-                            setFormData({
-                              ...formData,
-                              q27_last_residence_state: newState,
-                              q27_last_residence_district: newDistrict,
-                              q27_last_residence_details: formatBirthplace(newState, newDistrict, formData.q27_last_residence_village)
-                            });
-                          }}
-                          placeholder="-- राज्य चुनें --"
-                          searchPlaceholder="राज्य खोजें (UP, Rajasthan...)..."
-                        />
-                      </div>
+                    {formData.q27_last_residence_type === 'outside' ? (
+                      renderCountrySelector(formData.q27_last_residence_district, (country) => {
+                        setFormData((prev) => ({
+                          ...prev,
+                          q27_last_residence_type: 'outside',
+                          q27_last_residence_state: 'भारत के बाहर (Outside India)',
+                          q27_last_residence_district: country,
+                          q27_last_residence_village: '',
+                          q27_last_residence_details: formatBirthplace('भारत के बाहर (Outside India)', country, '')
+                        }));
+                      })
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {/* पूर्व निवास राज्य */}
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
+                            1. पूर्व निवास राज्य
+                          </label>
+                          <SearchableSelect
+                            options={INDIAN_STATES}
+                            value={formData.q27_last_residence_state || 'उत्तर प्रदेश (Uttar Pradesh)'}
+                            onChange={(newState) => {
+                              const availableDistricts = getDistrictsForState(newState);
+                              const newDistrict = availableDistricts[0] || '';
+                              setFormData({
+                                ...formData,
+                                q27_last_residence_state: newState,
+                                q27_last_residence_district: newDistrict,
+                                q27_last_residence_details: formatBirthplace(newState, newDistrict, formData.q27_last_residence_village)
+                              });
+                            }}
+                            placeholder="-- राज्य चुनें --"
+                            searchPlaceholder="राज्य खोजें (UP, Rajasthan...)..."
+                          />
+                        </div>
 
-                      {/* पूर्व निवास जिला */}
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
-                          2. पूर्व निवास जिला (राज्य आधारित)
-                        </label>
-                        <SearchableSelect
-                          options={getDistrictsForState(formData.q27_last_residence_state || 'उत्तर प्रदेश (Uttar Pradesh)')}
-                          value={formData.q27_last_residence_district || ''}
-                          onChange={(newDistrict) => {
-                            setFormData({
-                              ...formData,
-                              q27_last_residence_district: newDistrict,
-                              q27_last_residence_details: formatBirthplace(formData.q27_last_residence_state, newDistrict, formData.q27_last_residence_village)
-                            });
-                          }}
-                          placeholder="-- जिला चुनें --"
-                          searchPlaceholder="जिला खोजें (Mathura, Alwar...)..."
-                        />
+                        {/* पूर्व निवास जिला */}
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
+                            2. पूर्व निवास जिला (राज्य आधारित)
+                          </label>
+                          <SearchableSelect
+                            options={getDistrictsForState(formData.q27_last_residence_state || 'उत्तर प्रदेश (Uttar Pradesh)')}
+                            value={formData.q27_last_residence_district || ''}
+                            onChange={(newDistrict) => {
+                              setFormData({
+                                ...formData,
+                                q27_last_residence_district: newDistrict,
+                                q27_last_residence_details: formatBirthplace(formData.q27_last_residence_state, newDistrict, formData.q27_last_residence_village)
+                              });
+                            }}
+                            placeholder="-- जिला चुनें --"
+                            searchPlaceholder="जिला खोजें (Mathura, Alwar...)..."
+                          />
+                        </div>
                       </div>
-                    </div>
+                    )}
 
                     {/* गाँव / कस्बा */}
                     <div>
@@ -3721,7 +4073,9 @@ export default function MemberModal({
                           className="w-full px-3 py-2.5 border border-slate-300 rounded-xl font-bold text-slate-800 bg-white appearance-none pr-8 text-sm sm:text-base focus:ring-2 focus:ring-[#0B3B60]/20 focus:border-[#0B3B60]"
                         >
                           <option value="">कारण चुनें</option>
-                          {MIGRATION_REASON_CODES.map((mr) => (
+                          {MIGRATION_REASON_CODES
+                            .filter((mr) => Number(formData.q5_marital_status) >= 2 || mr.code !== 4 || Number(formData.q28_migration_reason) === 4)
+                            .map((mr) => (
                             <option key={mr.code} value={mr.code}>
                               {mr.label}
                             </option>
@@ -3773,8 +4127,8 @@ export default function MemberModal({
               </div>
 
               {/* Q.30 स्थायी निवास का पता */}
-              <div className="bg-white p-3.5 rounded-xl border border-slate-200/90 shadow-sm space-y-2">
-                <span className="text-xs sm:text-sm font-bold text-slate-900 block">प्र. 30 स्थायी निवास का पता</span>
+              <div className="bg-white p-3.5 rounded-xl border border-slate-200/90 shadow-sm space-y-2.5">
+                <span className="text-xs sm:text-sm font-bold text-slate-900 block">प्र. 30 स्थायी निवास स्थान का पता</span>
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
@@ -3786,13 +4140,68 @@ export default function MemberModal({
                 </label>
 
                 {!formData.q30_permanent_address_same && (
-                  <textarea
-                    rows={2}
-                    value={formData.q30_permanent_address}
-                    onChange={(e) => setFormData({ ...formData, q30_permanent_address: sanitizeText(e.target.value) })}
-                    placeholder="पूर्ण स्थायी पता दर्ज करें"
-                    className="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-sm sm:text-base bg-white font-medium"
-                  />
+                  <div className="space-y-2.5 pt-1 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-0.5">राज्य / देश जोड़ें</label>
+                        <SearchableSelect
+                          options={['भारत के बाहर (Outside India)', ...INDIAN_STATES]}
+                          value={INDIAN_STATES.find((s) => (formData.q30_permanent_address || '').includes(s)) || ((formData.q30_permanent_address || '').includes('भारत के बाहर') ? 'भारत के बाहर (Outside India)' : 'उत्तर प्रदेश (Uttar Pradesh)')}
+                          onChange={(selState) => {
+                            const cur = formData.q30_permanent_address || '';
+                            const baseAddr = cur.split(',')[0]?.trim();
+                            if (selState === 'भारत के बाहर (Outside India)') {
+                              setFormData({ ...formData, q30_permanent_address: formatBirthplace(selState, 'नेपाल', baseAddr) });
+                            } else {
+                              const defDist = getDistrictsForState(selState)[0] || '';
+                              setFormData({ ...formData, q30_permanent_address: formatBirthplace(selState, defDist, baseAddr) });
+                            }
+                          }}
+                          placeholder="-- राज्य चुनें --"
+                          searchPlaceholder="राज्य खोजें या भारत के बाहर..."
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-0.5">जिला / देश जोड़ें</label>
+                        {(formData.q30_permanent_address || '').includes('भारत के बाहर') ? (
+                          <SearchableSelect
+                            options={OUTSIDE_INDIA_COUNTRY_CODES}
+                            value={OUTSIDE_INDIA_COUNTRY_CODES.find((c) => (formData.q30_permanent_address || '').includes(c)) || 'नेपाल'}
+                            onChange={(selCountry) => {
+                              setFormData({ ...formData, q30_permanent_address: formatBirthplace('भारत के बाहर (Outside India)', selCountry, '') });
+                            }}
+                            placeholder="-- देश चुनें --"
+                            searchPlaceholder="देश खोजें..."
+                          />
+                        ) : (
+                          <SearchableSelect
+                            options={getDistrictsForState(INDIAN_STATES.find((s) => (formData.q30_permanent_address || '').includes(s)) || 'उत्तर प्रदेश (Uttar Pradesh)')}
+                            value={(() => {
+                              const st = INDIAN_STATES.find((s) => (formData.q30_permanent_address || '').includes(s)) || 'उत्तर प्रदेश (Uttar Pradesh)';
+                              return getDistrictsForState(st).find((d) => (formData.q30_permanent_address || '').includes(d)) || '';
+                            })()}
+                            onChange={(selDist) => {
+                              const st = INDIAN_STATES.find((s) => (formData.q30_permanent_address || '').includes(s)) || 'उत्तर प्रदेश (Uttar Pradesh)';
+                              const curParts = (formData.q30_permanent_address || '').split(',').map((p) => p.trim()).filter((p) => p && p !== st && !getDistrictsForState(st).includes(p));
+                              setFormData({ ...formData, q30_permanent_address: formatBirthplace(st, selDist, curParts.join(', ')) });
+                            }}
+                            placeholder="-- जिला चुनें --"
+                            searchPlaceholder="जिला खोजें..."
+                          />
+                        )}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-0.5">पूर्ण पता (मकान / गाँव / जिला / राज्य)</label>
+                      <textarea
+                        rows={2}
+                        value={formData.q30_permanent_address}
+                        onChange={(e) => setFormData({ ...formData, q30_permanent_address: sanitizeText(e.target.value) })}
+                        placeholder="गाँव/मोहल्ला, जिला, राज्य लिखें या ऊपर से चुनें"
+                        className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs sm:text-sm bg-white font-medium"
+                      />
+                    </div>
+                  </div>
                 )}
               </div>
             </div>
@@ -3905,36 +4314,46 @@ export default function MemberModal({
                 </div>
               </div>
 
-              {/* Q.33 पिछले 1 वर्ष में जन्मी संतानें (Matching Official Schedule Col 33) */}
-              <div className="bg-white p-3 rounded-lg border border-slate-200 shadow-sm space-y-1.5">
+              {/* Q.33 पिछले 1 वर्ष में जन्मी संतानें (केवल वर्तमान में विवाहित महिला हेतु) */}
+              <div className={`p-3 rounded-lg border shadow-sm space-y-1.5 ${
+                Number(formData.q5_marital_status) === 2
+                  ? 'bg-white border-slate-200'
+                  : 'bg-slate-100 border-slate-200 opacity-85'
+              }`}>
                 <div className="flex items-center justify-between">
                   <label className="block text-xs sm:text-sm font-bold text-slate-900">
                     प्र. 33 पिछले 1 वर्ष में जीवित जन्मी संतानें
                   </label>
                   <span className="text-[10px] text-slate-500 font-medium">अनुसूची स्तम्भ 33</span>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-xs text-slate-600 font-semibold">पुत्री</label>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={formData.q33_children_born_last_year_female}
-                      onChange={(e) => setFormData({ ...formData, q33_children_born_last_year_female: sanitizeNumeric(e.target.value) })}
-                      className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-bold bg-white"
-                    />
+                {Number(formData.q5_marital_status) === 2 ? (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-xs text-slate-600 font-semibold">पुत्री</label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={formData.q33_children_born_last_year_female}
+                        onChange={(e) => setFormData({ ...formData, q33_children_born_last_year_female: sanitizeNumeric(e.target.value) })}
+                        className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-bold bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-slate-600 font-semibold">पुत्र</label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={formData.q33_children_born_last_year_male}
+                        onChange={(e) => setFormData({ ...formData, q33_children_born_last_year_male: sanitizeNumeric(e.target.value) })}
+                        className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-bold bg-white"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs text-slate-600 font-semibold">पुत्र</label>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={formData.q33_children_born_last_year_male}
-                      onChange={(e) => setFormData({ ...formData, q33_children_born_last_year_male: sanitizeNumeric(e.target.value) })}
-                      className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-bold bg-white"
-                    />
-                  </div>
-                </div>
+                ) : (
+                  <p className="text-[11px] text-slate-600 font-medium">
+                    आधिकारिक नियम: यह प्रश्न केवल वर्तमान में विवाहित महिलाओं (कोड 2) के लिए लागू है। (विधवा/तलाकशुदा/अलग पर लागू नहीं)
+                  </p>
+                )}
                 {errors.q33_children_born_last_year && (
                   <p className="text-[11px] text-red-600 font-semibold mt-1">{errors.q33_children_born_last_year}</p>
                 )}
@@ -3984,29 +4403,88 @@ export default function MemberModal({
 
                   <div>
                     <label className="block text-xs sm:text-sm font-bold text-slate-900 mb-1">
-                      प्र. 35 बैंक खाते (संख्या)
+                      प्र. 35 बैंक खाते (0 से 9)
                     </label>
                     <input
                       type="text"
                       inputMode="numeric"
+                      maxLength={1}
                       value={formData.q35_bank_accounts_count}
-                      onChange={(e) => setFormData({ ...formData, q35_bank_accounts_count: sanitizeNumeric(e.target.value) })}
+                      onChange={(e) => {
+                        setFormData({ ...formData, q35_bank_accounts_count: sanitizeNumeric(e.target.value).slice(0, 1) });
+                        if (errors.q35_bank_accounts_count) setErrors((prev) => ({ ...prev, q35_bank_accounts_count: undefined }));
+                      }}
                       className="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-sm sm:text-base font-bold bg-white"
                     />
+                    {errors.q35_bank_accounts_count && (
+                      <p className="text-[11px] text-red-600 font-semibold mt-1">{errors.q35_bank_accounts_count}</p>
+                    )}
                   </div>
                 </div>
 
                 {formData.q34a_covid_vaccinated === 1 && (
-                  <div className="pt-2 border-t border-slate-100">
-                    <label className="block text-xs font-bold text-slate-800 mb-1">
-                      प्र. 34(ख) कोविड टीकाकरण स्थान (राज्य व जिला / देश)
-                    </label>
+                  <div className="pt-2 border-t border-slate-100 space-y-2">
+                    <div className="flex items-center justify-between flex-wrap gap-1">
+                      <label className="block text-xs font-bold text-slate-800">
+                        प्र. 34(ख) कोविड टीकाकरण स्थान (भारत में / बाहर)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const isOutside = (formData.q34b_covid_vaccine_place || '').includes('भारत के बाहर');
+                          setFormData({
+                            ...formData,
+                            q34b_covid_vaccine_place: isOutside
+                              ? 'मथुरा (Mathura), उत्तर प्रदेश (Uttar Pradesh)'
+                              : 'नेपाल, भारत के बाहर (Outside India)'
+                          });
+                        }}
+                        className="text-[11px] font-bold text-[#0B3B60] underline"
+                      >
+                        {(formData.q34b_covid_vaccine_place || '').includes('भारत के बाहर') ? 'भारत में चुनें' : 'भारत के बाहर लगा?'}
+                      </button>
+                    </div>
+                    {(formData.q34b_covid_vaccine_place || '').includes('भारत के बाहर') ? (
+                      renderCountrySelector(
+                        (formData.q34b_covid_vaccine_place || '').split(',')[0]?.trim() || 'नेपाल',
+                        (country) => setFormData({
+                          ...formData,
+                          q34b_covid_vaccine_place: formatBirthplace('भारत के बाहर (Outside India)', country, '')
+                        })
+                      )
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <SearchableSelect
+                          options={INDIAN_STATES}
+                          value={INDIAN_STATES.find((s) => (formData.q34b_covid_vaccine_place || '').includes(s)) || 'उत्तर प्रदेश (Uttar Pradesh)'}
+                          onChange={(selState) => {
+                            const dist = getDistrictsForState(selState)[0] || '';
+                            setFormData({ ...formData, q34b_covid_vaccine_place: `${dist}, ${selState}` });
+                          }}
+                          placeholder="-- राज्य चुनें --"
+                          searchPlaceholder="राज्य खोजें..."
+                        />
+                        <SearchableSelect
+                          options={getDistrictsForState(INDIAN_STATES.find((s) => (formData.q34b_covid_vaccine_place || '').includes(s)) || 'उत्तर प्रदेश (Uttar Pradesh)')}
+                          value={(() => {
+                            const st = INDIAN_STATES.find((s) => (formData.q34b_covid_vaccine_place || '').includes(s)) || 'उत्तर प्रदेश (Uttar Pradesh)';
+                            return getDistrictsForState(st).find((d) => (formData.q34b_covid_vaccine_place || '').includes(d)) || '';
+                          })()}
+                          onChange={(selDist) => {
+                            const st = INDIAN_STATES.find((s) => (formData.q34b_covid_vaccine_place || '').includes(s)) || 'उत्तर प्रदेश (Uttar Pradesh)';
+                            setFormData({ ...formData, q34b_covid_vaccine_place: `${selDist}, ${st}` });
+                          }}
+                          placeholder="-- जिला चुनें --"
+                          searchPlaceholder="जिला खोजें..."
+                        />
+                      </div>
+                    )}
                     <input
                       type="text"
                       value={formData.q34b_covid_vaccine_place || ''}
                       onChange={(e) => setFormData({ ...formData, q34b_covid_vaccine_place: sanitizeText(e.target.value) })}
                       placeholder="उदा. मथुरा (Mathura), उत्तर प्रदेश (Uttar Pradesh)"
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs sm:text-sm bg-white font-medium"
+                      className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white font-medium"
                     />
                   </div>
                 )}
@@ -4097,20 +4575,32 @@ export default function MemberModal({
 
               {/* Q.37 आधार नंबर */}
               <div className="bg-white p-3.5 rounded-xl border border-slate-200/90 shadow-sm space-y-2 w-full max-w-full overflow-hidden">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between flex-wrap gap-1.5">
                   <label className="block text-xs sm:text-sm font-bold text-slate-900">
                     प्र. 37 आधार संख्या (12 अंक)
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => setFormData((prev) => ({
-                      ...prev,
-                      q37_aadhaar_number: prev.q37_aadhaar_number === 'नहीं' ? '' : 'नहीं'
-                    }))}
-                    className="text-xs text-[#0B3B60] font-bold underline hover:text-blue-900"
-                  >
-                    {formData.q37_aadhaar_number === 'नहीं' ? '+ आधार नंबर दर्ज करें' : 'आधार उपलब्ध नहीं'}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setFormData((prev) => ({
+                        ...prev,
+                        q37_aadhaar_number: prev.q37_aadhaar_number === 'हाँ (नंबर उपलब्ध नहीं)' ? '' : 'हाँ (नंबर उपलब्ध नहीं)'
+                      }))}
+                      className="text-[11px] text-amber-800 font-bold underline hover:text-amber-950"
+                    >
+                      {formData.q37_aadhaar_number === 'हाँ (नंबर उपलब्ध नहीं)' ? '+ नंबर दर्ज करें' : 'हाँ (नंबर अभी पास नहीं)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFormData((prev) => ({
+                        ...prev,
+                        q37_aadhaar_number: prev.q37_aadhaar_number === 'नहीं' ? '' : 'नहीं'
+                      }))}
+                      className="text-[11px] text-[#0B3B60] font-bold underline hover:text-blue-900"
+                    >
+                      {formData.q37_aadhaar_number === 'नहीं' ? '+ नंबर दर्ज करें' : 'आधार उपलब्ध नहीं'}
+                    </button>
+                  </div>
                 </div>
 
                 <AadhaarDigitInput
@@ -4133,34 +4623,52 @@ export default function MemberModal({
               {/* Q.38 वोटर आईडी (18+ वर्ष) */}
               {age >= 18 ? (
                 <div className="bg-white p-3.5 rounded-xl border border-slate-200/90 shadow-sm space-y-2">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between flex-wrap gap-1.5">
                     <label className="block text-xs sm:text-sm font-bold text-slate-900">
                       प्र. 38 मतदाता पहचान पत्र (EPIC नंबर - 18 वर्ष+)
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => setFormData((prev) => ({
-                        ...prev,
-                        q38_voter_id_epic: prev.q38_voter_id_epic === 'नहीं' ? '' : 'नहीं'
-                      }))}
-                      className="text-xs text-[#0B3B60] font-bold underline hover:text-blue-900"
-                    >
-                      {formData.q38_voter_id_epic === 'नहीं' ? '+ EPIC नंबर दर्ज करें' : 'वोटर आईडी उपलब्ध नहीं'}
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setFormData((prev) => ({
+                          ...prev,
+                          q38_voter_id_epic: prev.q38_voter_id_epic === 'हाँ (नंबर उपलब्ध नहीं)' ? '' : 'हाँ (नंबर उपलब्ध नहीं)'
+                        }))}
+                        className="text-[11px] text-amber-800 font-bold underline hover:text-amber-950"
+                      >
+                        {formData.q38_voter_id_epic === 'हाँ (नंबर उपलब्ध नहीं)' ? '+ EPIC दर्ज करें' : 'हाँ (नंबर अभी पास नहीं)'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFormData((prev) => ({
+                          ...prev,
+                          q38_voter_id_epic: prev.q38_voter_id_epic === 'नहीं' ? '' : 'नहीं'
+                        }))}
+                        className="text-[11px] text-[#0B3B60] font-bold underline hover:text-blue-900"
+                      >
+                        {formData.q38_voter_id_epic === 'नहीं' ? '+ EPIC दर्ज करें' : 'वोटर आईडी उपलब्ध नहीं'}
+                      </button>
+                    </div>
                   </div>
 
-                  {formData.q38_voter_id_epic === 'नहीं' ? (
-                    <div className="flex items-center justify-between p-3 bg-slate-100 border border-slate-300 rounded-xl">
+                  {(formData.q38_voter_id_epic === 'नहीं' || formData.q38_voter_id_epic === 'हाँ (नंबर उपलब्ध नहीं)') ? (
+                    <div className={`flex items-center justify-between p-3 border rounded-xl ${
+                      formData.q38_voter_id_epic === 'हाँ (नंबर उपलब्ध नहीं)' ? 'bg-amber-50 border-amber-300' : 'bg-slate-100 border-slate-300'
+                    }`}>
                       <div className="flex items-center gap-2">
-                        <span className="w-2.5 h-2.5 rounded-full bg-slate-400" />
+                        <span className={`w-2.5 h-2.5 rounded-full ${
+                          formData.q38_voter_id_epic === 'हाँ (नंबर उपलब्ध नहीं)' ? 'bg-amber-500' : 'bg-slate-400'
+                        }`} />
                         <span className="text-xs sm:text-sm font-bold text-slate-700">
-                          मतदाता पहचान पत्र (EPIC) उपलब्ध नहीं है (प्रपत्र में <strong className="text-slate-900">'नहीं'</strong> दर्ज होगा)
+                          {formData.q38_voter_id_epic === 'हाँ (नंबर उपलब्ध नहीं)'
+                            ? <>वोटर आईडी बना है (<strong className="text-amber-900">'हाँ'</strong>), पर EPIC नंबर अभी उपलब्ध नहीं है</>
+                            : <>मतदाता पहचान पत्र (EPIC) उपलब्ध नहीं है (प्रपत्र में <strong className="text-slate-900">'नहीं'</strong> दर्ज होगा)</>}
                         </span>
                       </div>
                       <button
                         type="button"
                         onClick={() => setFormData((prev) => ({ ...prev, q38_voter_id_epic: '' }))}
-                        className="px-3 py-1 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-[#0B3B60] shadow-xs active:scale-95 transition-all"
+                        className="px-3 py-1 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-[#0B3B60] shadow-xs active:scale-95 transition-all shrink-0 ml-2"
                       >
                         + EPIC दर्ज करें
                       </button>
@@ -4168,6 +4676,7 @@ export default function MemberModal({
                   ) : (
                     <input
                       type="text"
+                      maxLength={20}
                       value={formData.q38_voter_id_epic || ''}
                       onChange={(e) => handleVoterIdChange(e.target.value)}
                       placeholder="EPIC नंबर दर्ज करें (उदा. ABC1234567)"
@@ -4187,7 +4696,7 @@ export default function MemberModal({
 
               {/* Q.39 भारतीय पासपोर्ट (हो तो संख्या) */}
               <div className="bg-white p-3.5 rounded-xl border border-slate-200/90 shadow-sm space-y-2">
-                <div className="flex items-center justify-between flex-wrap gap-1">
+                <div className="flex items-center justify-between flex-wrap gap-1.5">
                   <div>
                     <label className="block text-xs sm:text-sm font-bold text-slate-900">
                       प्र. 39 भारतीय पासपोर्ट (हो तो संख्या दर्ज करें)
@@ -4196,30 +4705,48 @@ export default function MemberModal({
                       आधिकारिक जनगणना निर्देश: यदि व्यक्ति के पास वैध भारतीय पासपोर्ट उपलब्ध है तो 8-वर्णों की संख्या दर्ज करें।
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setFormData((prev) => ({
-                      ...prev,
-                      q39_passport_number: prev.q39_passport_number === 'नहीं' ? '' : 'नहीं'
-                    }))}
-                    className="text-xs text-[#0B3B60] font-bold underline hover:text-blue-900 shrink-0"
-                  >
-                    {formData.q39_passport_number === 'नहीं' ? '+ पासपोर्ट दर्ज करें' : 'पासपोर्ट उपलब्ध नहीं'}
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setFormData((prev) => ({
+                        ...prev,
+                        q39_passport_number: prev.q39_passport_number === 'हाँ (नंबर उपलब्ध नहीं)' ? '' : 'हाँ (नंबर उपलब्ध नहीं)'
+                      }))}
+                      className="text-[11px] text-amber-800 font-bold underline hover:text-amber-950"
+                    >
+                      {formData.q39_passport_number === 'हाँ (नंबर उपलब्ध नहीं)' ? '+ पासपोर्ट दर्ज करें' : 'हाँ (नंबर अभी पास नहीं)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFormData((prev) => ({
+                        ...prev,
+                        q39_passport_number: prev.q39_passport_number === 'नहीं' ? '' : 'नहीं'
+                      }))}
+                      className="text-[11px] text-[#0B3B60] font-bold underline hover:text-blue-900"
+                    >
+                      {formData.q39_passport_number === 'नहीं' ? '+ पासपोर्ट दर्ज करें' : 'पासपोर्ट उपलब्ध नहीं'}
+                    </button>
+                  </div>
                 </div>
 
-                {formData.q39_passport_number === 'नहीं' ? (
-                  <div className="flex items-center justify-between p-3 bg-slate-100 border border-slate-300 rounded-xl">
+                {(formData.q39_passport_number === 'नहीं' || formData.q39_passport_number === 'हाँ (नंबर उपलब्ध नहीं)') ? (
+                  <div className={`flex items-center justify-between p-3 border rounded-xl ${
+                    formData.q39_passport_number === 'हाँ (नंबर उपलब्ध नहीं)' ? 'bg-amber-50 border-amber-300' : 'bg-slate-100 border-slate-300'
+                  }`}>
                     <div className="flex items-center gap-2">
-                      <span className="w-2.5 h-2.5 rounded-full bg-slate-400" />
+                      <span className={`w-2.5 h-2.5 rounded-full ${
+                        formData.q39_passport_number === 'हाँ (नंबर उपलब्ध नहीं)' ? 'bg-amber-500' : 'bg-slate-400'
+                      }`} />
                       <span className="text-xs sm:text-sm font-bold text-slate-700">
-                        पासपोर्ट उपलब्ध नहीं है (प्रपत्र में <strong className="text-slate-900">'नहीं'</strong> दर्ज होगा)
+                        {formData.q39_passport_number === 'हाँ (नंबर उपलब्ध नहीं)'
+                          ? <>पासपोर्ट बना है (<strong className="text-amber-900">'हाँ'</strong>), पर संख्या अभी उपलब्ध नहीं है</>
+                          : <>पासपोर्ट उपलब्ध नहीं है (प्रपत्र में <strong className="text-slate-900">'नहीं'</strong> दर्ज होगा)</>}
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={() => setFormData((prev) => ({ ...prev, q39_passport_number: '' }))}
-                      className="px-3 py-1 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-[#0B3B60] shadow-xs active:scale-95 transition-all"
+                      className="px-3 py-1 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-[#0B3B60] shadow-xs active:scale-95 transition-all shrink-0 ml-2"
                     >
                       + संख्या दर्ज करें
                     </button>
