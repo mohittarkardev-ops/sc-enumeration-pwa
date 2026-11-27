@@ -215,6 +215,15 @@ export default function MemberModal({
         // Determine SC/ST radio state
         merged.q10a_sc = existingMember.q10a_sc || (existingMember.q10a_sc_st === 1 ? 1 : 2);
         merged.q10b_st = existingMember.q10b_st || (existingMember.q10a_sc_st === 2 ? 1 : 2);
+
+        // Rehydrate Q.14(b, c) from q14b_other_languages array/string if individual slots are blank
+        if (!merged.q14b_other_lang1 && !merged.q14c_other_lang2 && merged.q14b_other_languages) {
+          const langArr = Array.isArray(merged.q14b_other_languages)
+            ? merged.q14b_other_languages
+            : String(merged.q14b_other_languages).split(/[,|]+/).map((s) => s.trim()).filter(Boolean);
+          merged.q14b_other_lang1 = langArr[0] || '';
+          merged.q14c_other_lang2 = langArr[1] || '';
+        }
         
         // Check if DOB is present and valid to lock age
         if (merged.q4a_dob && merged.q4a_dob.trim() !== '') {
@@ -911,11 +920,65 @@ export default function MemberModal({
       cleaned.q1_name = transliterateEnglishToHindi(cleaned.q1_name);
     }
 
-    if (cleaned.q27_last_residence_type !== 'here' && (isBahu || isMarriedFemale)) {
-      if (!cleaned.q28_migration_reason) cleaned.q28_migration_reason = 4;
-      if ((cleaned.q29_residence_duration_years === '' || cleaned.q29_residence_duration_years === undefined) && calcDuration !== null) {
-        cleaned.q29_residence_duration_years = String(calcDuration);
+    // Keep SC/ST combined code consistent
+    cleaned.q10a_sc_st = cleaned.q10a_sc === 1 ? 1 : (cleaned.q10b_st === 1 ? 2 : 3);
+
+    // Sync Q.14(b, c) individual inputs into q14b_other_languages array so RegisterBookView, Excel, and Supabase all receive them
+    const otherLangList = [cleaned.q14b_other_lang1, cleaned.q14c_other_lang2]
+      .map((s) => (s || '').trim())
+      .filter(Boolean);
+    if (otherLangList.length > 0) {
+      cleaned.q14b_other_languages = otherLangList;
+    } else if (Array.isArray(cleaned.q14b_other_languages)) {
+      cleaned.q14b_other_languages = [];
+    }
+
+    // Ensure parent birthplaces are populated when outside household
+    if (!cleaned.q11_father_in_hh && (cleaned.q11_father_birth_village || cleaned.q11_father_name)) {
+      cleaned.q11_father_birthplace =
+        cleaned.q11_father_birthplace ||
+        formatBirthplace(
+          cleaned.q11_father_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)',
+          cleaned.q11_father_birth_district || 'मथुरा (Mathura)',
+          cleaned.q11_father_birth_village || ''
+        );
+    }
+    if (!cleaned.q12_mother_in_hh && (cleaned.q12_mother_birth_village || cleaned.q12_mother_name)) {
+      cleaned.q12_mother_birthplace =
+        cleaned.q12_mother_birthplace ||
+        formatBirthplace(
+          cleaned.q12_mother_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)',
+          cleaned.q12_mother_birth_district || 'मथुरा (Mathura)',
+          cleaned.q12_mother_birth_village || ''
+        );
+    }
+
+    // Ensure Q.26 birthplace details string is always built when outside current village
+    if (cleaned.q26_birth_place_type && cleaned.q26_birth_place_type !== 'here') {
+      cleaned.q26_birth_place_details = formatBirthplace(
+        cleaned.q26_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)',
+        cleaned.q26_birth_district || 'मथुरा (Mathura)',
+        cleaned.q26_birth_village || ''
+      );
+    } else {
+      cleaned.q26_birth_place_details = '';
+    }
+
+    // Ensure Q.27 last residence details string and UI-defaulted Q.28 / Q.29 values are saved
+    if (cleaned.q27_last_residence_type && cleaned.q27_last_residence_type !== 'here') {
+      cleaned.q27_last_residence_details = formatBirthplace(
+        cleaned.q27_last_residence_state || 'उत्तर प्रदेश (Uttar Pradesh)',
+        cleaned.q27_last_residence_district || 'मथुरा (Mathura)',
+        cleaned.q27_last_residence_village || ''
+      );
+      if (isBahu || isMarriedFemale) {
+        if (!cleaned.q28_migration_reason) cleaned.q28_migration_reason = 4;
+        if ((cleaned.q29_residence_duration_years === '' || cleaned.q29_residence_duration_years === undefined || cleaned.q29_residence_duration_years === null) && calcDuration !== null) {
+          cleaned.q29_residence_duration_years = String(calcDuration);
+        }
       }
+    } else {
+      cleaned.q27_last_residence_details = '';
     }
 
     if (cleaned.q26_birth_village) saveRecentVillage(cleaned.q26_birth_village);
@@ -3387,12 +3450,14 @@ export default function MemberModal({
                       onClick={() => {
                         setFormData((prev) => {
                           const next = { ...prev, q27_last_residence_type: item.code };
+                          if (item.code === 'rural') next.q27b_rural_urban = 1;
+                          if (item.code === 'urban') next.q27b_rural_urban = 2;
                           if (item.code !== 'here') {
                             if (!next.q28_migration_reason && (isBahu || isMarriedFemale)) {
                               next.q28_migration_reason = 4; // विवाह
                             }
                             const calcDur = getCalculatedResidenceDuration(next, marriageYear);
-                            if (calcDur !== null && !next.q29_residence_duration_years) {
+                            if (calcDur !== null && (next.q29_residence_duration_years === '' || next.q29_residence_duration_years === undefined || next.q29_residence_duration_years === null)) {
                               next.q29_residence_duration_years = String(calcDur);
                             }
                           }

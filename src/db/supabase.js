@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import { db } from './db';
+import { db, notifyDataUpdated } from './db';
 
 const SUPABASE_URL_KEY = 'CENSUS_SUPABASE_URL';
 const SUPABASE_ANON_KEY = 'CENSUS_SUPABASE_ANON_KEY';
@@ -202,25 +202,33 @@ export const checkDatabaseConnection = async (customUrl, customKey) => {
 /**
  * Recursively sanitizes any value in a payload so PostgreSQL never throws:
  * "unsupported Unicode escape sequence" (SQLSTATE 22P05) or null-byte rejection.
- * 1. Strips U+0000 null characters (\0) and literal "\u0000"
+ * 1. Strips U+0000 null characters (\0) and all literal "\uXXXX" escape patterns
  * 2. Strips unprintable control characters [\x00-\x08\x0B\x0C\x0E-\x1F\x7F]
- * 3. Normalizes / strips lone unicode surrogates
+ * 3. Strips lone unicode surrogates and replacement characters
+ * 4. Strips backslash-prefixed escape sequences that PostgreSQL misinterprets
+ * 5. Removes invalid UTF-8 byte sequences that survive as latin-1 artefacts
  */
 export function sanitizeForPostgres(val) {
   if (val === null || val === undefined) return val;
   if (typeof val === 'string') {
     let clean = val
+      // 1. Remove literal null bytes and all \u escape patterns (including partial hex like \u00, \u000, \u0000-\uFFFF)
       .replace(/\0/g, '')
-      .replace(/\\u0000/gi, '')
-      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+      .replace(/\\u[0-9a-fA-F]{0,4}/gi, '')
+      // 2. Remove C0/C1 control characters except \t(\x09) \n(\x0A) \r(\x0D)
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, '')
+      // 3. Remove stray backslashes that PostgreSQL may interpret as escape intros
+      .replace(/\\(?![nrt"'\\])/g, '');
 
-    // Normalize lone unicode surrogates
+    // 4. Normalize lone unicode surrogates
     if (typeof clean.toWellFormed === 'function') {
       clean = clean.toWellFormed();
     } else {
-      clean = clean.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|([^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/g, '$1');
+      clean = clean.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/g, '');
+      clean = clean.replace(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '');
     }
-    clean = clean.replace(/\uFFFD/g, '');
+    // 5. Remove replacement character and zero-width chars that cause issues
+    clean = clean.replace(/[\uFFFD\uFEFF\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069]/g, '');
     return clean.trim();
   }
   if (Array.isArray(val)) {
@@ -238,39 +246,246 @@ export function sanitizeForPostgres(val) {
 
 /**
  * Scans all IndexedDB Dexie households and members and heals any corrupt Unicode / null bytes.
- * This guarantees that even if a member (e.g. ब्रजेश) was previously saved with a null byte,
- * it is permanently repaired locally before the sync request is dispatched.
+ * Uses bulkPut for fast batch writes. Guarantees that even if a member (e.g. ब्रजेश)
+ * was previously saved with a null byte, it is permanently repaired locally before sync.
  */
 export const sanitizeAllLocalDexieRecords = async () => {
   try {
     const members = await db.members.toArray();
+    const dirtyMembers = [];
     for (const m of members) {
       const cleaned = sanitizeForPostgres(m);
       if (JSON.stringify(cleaned) !== JSON.stringify(m)) {
-        await db.members.put(cleaned);
+        dirtyMembers.push(cleaned);
       }
     }
+    if (dirtyMembers.length > 0) {
+      await db.members.bulkPut(dirtyMembers);
+      console.log(`Sanitized ${dirtyMembers.length} dirty member records.`);
+    }
+
     const households = await db.households.toArray();
+    const dirtyHouseholds = [];
     for (const hh of households) {
       const cleaned = sanitizeForPostgres(hh);
       if (JSON.stringify(cleaned) !== JSON.stringify(hh)) {
-        await db.households.put(cleaned);
+        dirtyHouseholds.push(cleaned);
       }
+    }
+    if (dirtyHouseholds.length > 0) {
+      await db.households.bulkPut(dirtyHouseholds);
+      console.log(`Sanitized ${dirtyHouseholds.length} dirty household records.`);
     }
   } catch (err) {
     console.warn('Local Dexie sanitize sweep notice:', err);
   }
 };
 
+// Session cache of optional columns not present on the remote PostgreSQL `members` table
+const knownMissingMemberCols = new Set();
+
+const isPresent = (v) => v !== '' && v !== null && v !== undefined;
+
+function nuclearSanitizeValue(val) {
+  if (val === null || val === undefined) return val;
+  if (typeof val === 'string') {
+    return val
+      .replace(/\\/g, '')
+      .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g, '')
+      .replace(/[\uD800-\uDFFF]/g, '')
+      .replace(/[\uFFFD\uFEFF]/g, '')
+      .replace(/[^\p{L}\p{N}\p{P}\p{S}\p{Z}\n\r\t]/gu, '')
+      .trim();
+  }
+  if (Array.isArray(val)) {
+    return val.map(nuclearSanitizeValue);
+  }
+  if (typeof val === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(val)) {
+      out[k] = nuclearSanitizeValue(v);
+    }
+    return out;
+  }
+  return val;
+}
+
 /**
- * Resiliently upserts a member record to Supabase.
- * If the remote PostgreSQL table lacks optional columns from recent migrations,
- * it catches the 'column not found' schema error, strips that column, and retries.
- * Also catches PostgreSQL 22P05 unicode escape errors with deep character sanitization.
+ * Builds a complete, zero-safe, sanitized Supabase payload for a member record.
+ * Used identically in both primary household sync and orphan member recovery pass.
+ */
+function buildMemberPayload(cleanM, supabaseHouseholdId, fallbackHhLocalId = '') {
+  const memberLocalId =
+    cleanM.local_id ||
+    `mem_${fallbackHhLocalId || supabaseHouseholdId}_${cleanM.serial_no}_${Math.random().toString(36).substring(2, 6)}`;
+
+  // Build Q.14(b) other languages array cleanly from array, comma-separated string, or lang1/lang2
+  let otherLangs = [];
+  if (Array.isArray(cleanM.q14b_other_languages) && cleanM.q14b_other_languages.length > 0) {
+    otherLangs = cleanM.q14b_other_languages.map((s) => String(s || '').trim()).filter(Boolean);
+  } else if (typeof cleanM.q14b_other_languages === 'string' && cleanM.q14b_other_languages.trim()) {
+    otherLangs = cleanM.q14b_other_languages
+      .split(/[,|]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  } else if (cleanM.q14b_other_lang1 || cleanM.q14c_other_lang2) {
+    otherLangs = [cleanM.q14b_other_lang1, cleanM.q14c_other_lang2]
+      .map((s) => String(s || '').trim())
+      .filter(Boolean);
+  }
+
+  // Build complete birthplace / last residence / parent birthplace details using actual UI field names
+  const fatherBirthplace =
+    cleanM.q11_father_birthplace ||
+    (!cleanM.q11_father_in_hh && (cleanM.q11_father_birth_village || cleanM.q11_father_birth_district || cleanM.q11_father_birth_state)
+      ? [cleanM.q11_father_birth_village, cleanM.q11_father_birth_district, cleanM.q11_father_birth_state].filter(Boolean).join(', ')
+      : null);
+
+  const motherBirthplace =
+    cleanM.q12_mother_birthplace ||
+    (!cleanM.q12_mother_in_hh && (cleanM.q12_mother_birth_village || cleanM.q12_mother_birth_district || cleanM.q12_mother_birth_state)
+      ? [cleanM.q12_mother_birth_village, cleanM.q12_mother_birth_district, cleanM.q12_mother_birth_state].filter(Boolean).join(', ')
+      : null);
+
+  const q26Details =
+    cleanM.q26_birth_place_details ||
+    (cleanM.q26_birth_place_type && cleanM.q26_birth_place_type !== 'here'
+      ? [
+          cleanM.q26_birth_village || cleanM.q26_village,
+          cleanM.q26_birth_district || cleanM.q26_district,
+          cleanM.q26_birth_state || cleanM.q26_state,
+          cleanM.q26_country
+        ]
+          .filter(Boolean)
+          .join(', ')
+      : null) ||
+    null;
+
+  const q27Details =
+    cleanM.q27_last_residence_details ||
+    (cleanM.q27_last_residence_type && cleanM.q27_last_residence_type !== 'here'
+      ? [
+          cleanM.q27_last_residence_village || cleanM.q27_village,
+          cleanM.q27_last_residence_district || cleanM.q27_district,
+          cleanM.q27_last_residence_state || cleanM.q27_state,
+          cleanM.q27_country
+        ]
+          .filter(Boolean)
+          .join(', ')
+      : null) ||
+    null;
+
+  const payload = {
+    local_id: memberLocalId,
+    household_id: supabaseHouseholdId,
+    serial_no: Number(cleanM.serial_no) || 1,
+    q1_name: cleanM.q1_name || 'अज्ञात',
+    q2_relationship: Number(cleanM.q2_relationship) || 1,
+    q3_gender: Number(cleanM.q3_gender) || 1,
+    q4a_dob: cleanM.q4a_dob || null,
+    q4b_age: isPresent(cleanM.q4b_age) ? Number(cleanM.q4b_age) : 0,
+    q5_marital_status: Number(cleanM.q5_marital_status) || 1,
+    q6_age_at_marriage: isPresent(cleanM.q6_age_at_marriage) ? Number(cleanM.q6_age_at_marriage) : null,
+    q7_spouse_serial_no: cleanM.q7_spouse_serial_no ? String(cleanM.q7_spouse_serial_no) : null,
+    q8_nationality: cleanM.q8_nationality || 'भारत',
+    q9_religion: Number(cleanM.q9_religion) || 1,
+    q9_religion_other: cleanM.q9_religion_other || null,
+    q10a_sc_st: Number(cleanM.q10a_sc_st) || 3,
+    q10b_caste_code: cleanM.q10b_caste_code || null,
+    q10c_caste_name: cleanM.q10c_caste_name || null,
+    q11_father_in_hh: !!cleanM.q11_father_in_hh,
+    q11_father_serial_no: isPresent(cleanM.q11_father_serial_no) ? Number(cleanM.q11_father_serial_no) : null,
+    q11_father_name: cleanM.q11_father_name || null,
+    q11_father_dob: cleanM.q11_father_dob || null,
+    q11_father_birthplace: fatherBirthplace,
+    q11_father_alive: cleanM.q11_father_alive !== undefined && cleanM.q11_father_alive !== null ? !!cleanM.q11_father_alive : null,
+    q11_father_religion: isPresent(cleanM.q11_father_religion) ? Number(cleanM.q11_father_religion) : null,
+    q12_mother_in_hh: !!cleanM.q12_mother_in_hh,
+    q12_mother_serial_no: isPresent(cleanM.q12_mother_serial_no) ? Number(cleanM.q12_mother_serial_no) : null,
+    q12_mother_name: cleanM.q12_mother_name || null,
+    q12_mother_dob: cleanM.q12_mother_dob || null,
+    q12_mother_birthplace: motherBirthplace,
+    q12_mother_alive: cleanM.q12_mother_alive !== undefined && cleanM.q12_mother_alive !== null ? !!cleanM.q12_mother_alive : null,
+    q12_mother_religion: isPresent(cleanM.q12_mother_religion) ? Number(cleanM.q12_mother_religion) : null,
+    q13a_disabled: Number(cleanM.q13a_disabled) || 2,
+    q13b_disability_types: Array.isArray(cleanM.q13b_disability_types) ? cleanM.q13b_disability_types.map(Number) : [],
+    q14a_mother_tongue: cleanM.q14a_mother_tongue || 'हिन्दी',
+    q14b_other_languages: otherLangs,
+    q15a_literacy: isPresent(cleanM.q15a_literacy) ? Number(cleanM.q15a_literacy) : null,
+    q15b_digital_literate: isPresent(cleanM.q15b_digital_literate) ? Number(cleanM.q15b_digital_literate) : null,
+    q16_education_status: isPresent(cleanM.q16_education_status) ? Number(cleanM.q16_education_status) : null,
+    q17a_highest_education: isPresent(cleanM.q17a_highest_education) ? Number(cleanM.q17a_highest_education) : null,
+    q17b_subject: isPresent(cleanM.q17b_subject) ? Number(cleanM.q17b_subject) : null,
+    q18_work_last_year: isPresent(cleanM.q18_work_last_year) ? Number(cleanM.q18_work_last_year) : 4,
+    q19_economic_activity: isPresent(cleanM.q19_economic_activity) ? Number(cleanM.q19_economic_activity) : null,
+    q20_occupation: cleanM.q20_occupation || null,
+    q21_industry: cleanM.q21_industry || null,
+    q22_worker_class: isPresent(cleanM.q22_worker_class) ? Number(cleanM.q22_worker_class) : null,
+    q23_non_economic_activity: isPresent(cleanM.q23_non_economic_activity) ? Number(cleanM.q23_non_economic_activity) : null,
+    q24_seeking_work: isPresent(cleanM.q24_seeking_work) ? Number(cleanM.q24_seeking_work) : null,
+    q25a_travel_distance_km: isPresent(cleanM.q25a_travel_distance_km) ? Number(cleanM.q25a_travel_distance_km) : null,
+    q25b_travel_time_min: isPresent(cleanM.q25b_travel_time_min) ? Number(cleanM.q25b_travel_time_min) : null,
+    q25c_travel_mode: isPresent(cleanM.q25c_travel_mode) ? Number(cleanM.q25c_travel_mode) : null,
+    q26_birth_place_type: cleanM.q26_birth_place_type || 'here',
+    q26_birth_place_details: q26Details,
+    q27_last_residence_type: cleanM.q27_last_residence_type || 'here',
+    q27_last_residence_details: q27Details,
+    q27b_rural_urban: isPresent(cleanM.q27b_rural_urban) ? Number(cleanM.q27b_rural_urban) : 1,
+    q28_migration_reason: isPresent(cleanM.q28_migration_reason) ? Number(cleanM.q28_migration_reason) : null,
+    q29_residence_duration_years: isPresent(cleanM.q29_residence_duration_years) ? Number(cleanM.q29_residence_duration_years) : null,
+    q30_permanent_address_same: !!cleanM.q30_permanent_address_same,
+    q30_permanent_address: cleanM.q30_permanent_address || null,
+    q31_children_ever_born_female: isPresent(cleanM.q31_children_ever_born_female) ? Number(cleanM.q31_children_ever_born_female) : 0,
+    q31_children_ever_born_male: isPresent(cleanM.q31_children_ever_born_male) ? Number(cleanM.q31_children_ever_born_male) : 0,
+    q32_children_surviving_female: isPresent(cleanM.q32_children_surviving_female) ? Number(cleanM.q32_children_surviving_female) : 0,
+    q32_children_surviving_male: isPresent(cleanM.q32_children_surviving_male) ? Number(cleanM.q32_children_surviving_male) : 0,
+    q33_children_born_last_year_female: isPresent(cleanM.q33_children_born_last_year_female) ? Number(cleanM.q33_children_born_last_year_female) : 0,
+    q33_children_born_last_year_male: isPresent(cleanM.q33_children_born_last_year_male) ? Number(cleanM.q33_children_born_last_year_male) : 0,
+    q34a_covid_vaccinated: isPresent(cleanM.q34a_covid_vaccinated) ? Number(cleanM.q34a_covid_vaccinated) : null,
+    q34b_covid_vaccine_place: cleanM.q34b_covid_vaccine_place || null,
+    q35_bank_accounts_count: isPresent(cleanM.q35_bank_accounts_count) ? Number(cleanM.q35_bank_accounts_count) : 1,
+    q36_mobile_number: cleanM.q36_mobile_number || null,
+    q37_aadhaar_number: cleanM.q37_aadhaar_number || null,
+    q38_voter_id_epic: cleanM.q38_voter_id_epic || null,
+    q39_passport_number: cleanM.q39_passport_number || null,
+    q40_driving_license: isPresent(cleanM.q40_driving_license) ? Number(cleanM.q40_driving_license) : null,
+    // Extended granular columns (automatically stripped & cached once if remote DB lacks them)
+    q10a_sc: isPresent(cleanM.q10a_sc) ? Number(cleanM.q10a_sc) : null,
+    q10b_st: isPresent(cleanM.q10b_st) ? Number(cleanM.q10b_st) : null,
+    q11_father_birth_state: cleanM.q11_father_birth_state || null,
+    q11_father_birth_district: cleanM.q11_father_birth_district || null,
+    q11_father_birth_village: cleanM.q11_father_birth_village || null,
+    q12_mother_birth_state: cleanM.q12_mother_birth_state || null,
+    q12_mother_birth_district: cleanM.q12_mother_birth_district || null,
+    q12_mother_birth_village: cleanM.q12_mother_birth_village || null,
+    q14b_other_lang1: cleanM.q14b_other_lang1 || otherLangs[0] || null,
+    q14c_other_lang2: cleanM.q14c_other_lang2 || otherLangs[1] || null,
+    q26_birth_state: cleanM.q26_birth_state || null,
+    q26_birth_district: cleanM.q26_birth_district || null,
+    q26_birth_village: cleanM.q26_birth_village || null,
+    q27_last_residence_state: cleanM.q27_last_residence_state || null,
+    q27_last_residence_district: cleanM.q27_last_residence_district || null,
+    q27_last_residence_village: cleanM.q27_last_residence_village || null,
+    marriage_year: cleanM.marriage_year ? String(cleanM.marriage_year) : null
+  };
+
+  for (const col of knownMissingMemberCols) {
+    delete payload[col];
+  }
+
+  return sanitizeForPostgres(payload);
+}
+
+/**
+ * Resiliently upserts a single member record to Supabase.
  */
 async function safeUpsertMemberRecord(supabase, initialPayload) {
   let payload = sanitizeForPostgres({ ...initialPayload });
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (const col of knownMissingMemberCols) {
+    delete payload[col];
+  }
+
+  for (let attempt = 0; attempt < 20; attempt++) {
     const { error } = await supabase
       .from('members')
       .upsert(payload, { onConflict: 'local_id' });
@@ -281,24 +496,16 @@ async function safeUpsertMemberRecord(supabase, initialPayload) {
       error.message?.match(/Could not find the '([^']+)' column/i) ||
       error.message?.match(/column "?([^"\s']+)"? of relation "?members"? does not exist/i);
 
-    if (match && match[1] && payload[match[1]] !== undefined) {
-      console.warn(`Supabase schema resilience: dropping missing remote column '${match[1]}' and retrying member upsert.`);
+    if (match && match[1] && match[1] in payload) {
+      knownMissingMemberCols.add(match[1]);
       delete payload[match[1]];
       continue;
     }
 
     // Resilience against Unicode escape / encoding errors (SQLSTATE 22P05)
     if (error.message?.includes('unsupported Unicode escape sequence') || error.code === '22P05') {
-      console.warn('Supabase unicode escape detected, applying deep fallback:', error.message);
-      for (const [key, value] of Object.entries(payload)) {
-        if (typeof value === 'string') {
-          payload[key] = value
-            .replace(/[^\P{C}\n\t]/gu, '')
-            .replace(/\\u[0-9a-fA-F]{0,4}/g, '')
-            .replace(/\\/g, '')
-            .trim();
-        }
-      }
+      console.warn('Supabase unicode escape detected, applying nuclear fallback:', error.message);
+      payload = nuclearSanitizeValue(payload);
       continue;
     }
 
@@ -308,7 +515,53 @@ async function safeUpsertMemberRecord(supabase, initialPayload) {
 }
 
 /**
- * 1. PUSH: Uploads pending local records to remote Supabase
+ * Fast batch upsert for all members of a household in ONE HTTP request.
+ * Strips missing remote columns once and retries; only falls back to per-record upsert if needed.
+ */
+async function safeUpsertMemberBatch(supabase, initialPayloads) {
+  if (!initialPayloads || initialPayloads.length === 0) return { success: true };
+
+  let batch = initialPayloads.map((p) => {
+    const copy = sanitizeForPostgres({ ...p });
+    for (const col of knownMissingMemberCols) {
+      delete copy[col];
+    }
+    return copy;
+  });
+
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const { error } = await supabase
+      .from('members')
+      .upsert(batch, { onConflict: 'local_id' });
+
+    if (!error) return { success: true };
+
+    const match =
+      error.message?.match(/Could not find the '([^']+)' column/i) ||
+      error.message?.match(/column "?([^"\s']+)"? of relation "?members"? does not exist/i);
+
+    if (match && match[1] && match[1] in batch[0]) {
+      knownMissingMemberCols.add(match[1]);
+      batch = batch.map((row) => {
+        const copy = { ...row };
+        delete copy[match[1]];
+        return copy;
+      });
+      continue;
+    }
+
+    if (error.message?.includes('unsupported Unicode escape sequence') || error.code === '22P05') {
+      batch = batch.map(nuclearSanitizeValue);
+      continue;
+    }
+
+    return { success: false, error };
+  }
+  return { success: false, error: new Error('Batch upsert fallback triggered') };
+}
+
+/**
+ * 1. PUSH: Uploads pending local records to remote Supabase (batched & race-safe)
  */
 export const pushPendingLocalData = async (supabase) => {
   const pendingHouseholds = await db.households.where('sync_status').equals('pending').toArray();
@@ -317,6 +570,7 @@ export const pushPendingLocalData = async (supabase) => {
   const errors = [];
 
   for (const hh of pendingHouseholds) {
+    const uploadedHhUpdatedAt = hh.updated_at || null;
     const hhPayload = {
       local_id: hh.local_id,
       enumerator_id: hh.enumerator_id || 'ENUM-001',
@@ -351,228 +605,143 @@ export const pushPendingLocalData = async (supabase) => {
     }
 
     const supabaseHouseholdId = remoteHh.id;
-    await db.households.update(hh.local_id, {
-      sync_status: 'synced',
-      supabase_id: supabaseHouseholdId
-    });
-    syncedHhCount++;
 
-    // Sync members belonging to this household
+    // Fetch members belonging to this household
     const pendingMembers = await db.members
       .where('household_local_id')
       .equals(hh.local_id)
       .toArray();
 
-    // Clean up any obsolete members in Supabase deleted during household edit
-    const activeMemberLocalIds = pendingMembers.map((m) => m.local_id).filter(Boolean);
-    if (supabaseHouseholdId && activeMemberLocalIds.length > 0) {
+    // Heal dirty local members in batch if needed
+    const dirtyLocalMembers = [];
+    const cleanMembers = pendingMembers.map((m) => {
+      const cleanM = sanitizeForPostgres(m);
+      if (!cleanM.local_id) {
+        cleanM.local_id = `mem_${hh.local_id}_${cleanM.serial_no}_${Math.random().toString(36).substring(2, 6)}`;
+      }
+      if (cleanM.local_id !== m.local_id || JSON.stringify(cleanM) !== JSON.stringify(m)) {
+        dirtyLocalMembers.push(cleanM);
+      }
+      return cleanM;
+    });
+    if (dirtyLocalMembers.length > 0) {
+      await db.members.bulkPut(dirtyLocalMembers);
+    }
+
+    const payloads = cleanMembers.map((cm) => buildMemberPayload(cm, supabaseHouseholdId, hh.local_id));
+    const succeededLocalIds = [];
+    let hhMemberFailures = 0;
+
+    if (payloads.length > 0) {
+      // Fast path: Batch upsert all members of the household in ONE HTTP call
+      const batchRes = await safeUpsertMemberBatch(supabase, payloads);
+      if (batchRes.success) {
+        payloads.forEach((p) => succeededLocalIds.push(p.local_id));
+      } else {
+        // Fallback: Upload individually so 1 problematic record never blocks other members
+        for (let idx = 0; idx < payloads.length; idx++) {
+          const p = payloads[idx];
+          const { success: mSuccess, error: mError } = await safeUpsertMemberRecord(supabase, p);
+          if (!mSuccess) {
+            hhMemberFailures++;
+            console.error('सदस्य अपलोड त्रुटि:', mError);
+            errors.push(`सदस्य ${p.q1_name || cleanMembers[idx]?.q1_name}: ${mError.message}`);
+          } else {
+            succeededLocalIds.push(p.local_id);
+          }
+        }
+      }
+    }
+
+    // Delete obsolete remote members ONLY AFTER all new members succeeded (prevents cloud data wipe on mid-sync error!)
+    if (hhMemberFailures === 0 && supabaseHouseholdId && cleanMembers.length > 0) {
+      const activeIdsQuoted = cleanMembers.map((m) => `"${m.local_id}"`).join(',');
       await supabase
         .from('members')
         .delete()
         .eq('household_id', supabaseHouseholdId)
-        .not('local_id', 'in', `(${activeMemberLocalIds.join(',')})`);
+        .not('local_id', 'in', `(${activeIdsQuoted})`);
+    } else if (hhMemberFailures === 0 && supabaseHouseholdId && cleanMembers.length === 0 && hh.is_self_enumerated) {
+      await supabase.from('members').delete().eq('household_id', supabaseHouseholdId);
     }
 
-    for (const m of pendingMembers) {
-      const cleanM = sanitizeForPostgres(m);
-      if (JSON.stringify(cleanM) !== JSON.stringify(m)) {
-        await db.members.put(cleanM);
-      }
+    // Check if the user edited this household locally while upload was in flight
+    const latestLocalHh = await db.households.get(hh.local_id);
+    const wasModifiedDuringUpload = latestLocalHh && latestLocalHh.updated_at !== uploadedHhUpdatedAt;
 
-      const memberLocalId = cleanM.local_id || m.local_id || `mem_${hh.local_id}_${cleanM.serial_no}_${Math.random().toString(36).substring(2, 6)}`;
-      const memberPayload = sanitizeForPostgres({
-        local_id: memberLocalId,
-        household_id: supabaseHouseholdId,
-        serial_no: Number(cleanM.serial_no),
-        q1_name: cleanM.q1_name || 'अज्ञात',
-        q2_relationship: Number(cleanM.q2_relationship) || 1,
-        q3_gender: Number(cleanM.q3_gender) || 1,
-        q4a_dob: cleanM.q4a_dob || null,
-        q4b_age: Number(cleanM.q4b_age) || 0,
-        q5_marital_status: Number(cleanM.q5_marital_status) || 1,
-        q6_age_at_marriage: cleanM.q6_age_at_marriage ? Number(cleanM.q6_age_at_marriage) : null,
-        q7_spouse_serial_no: cleanM.q7_spouse_serial_no ? String(cleanM.q7_spouse_serial_no) : null,
-        q8_nationality: cleanM.q8_nationality || 'भारत',
-        q9_religion: Number(cleanM.q9_religion) || 1,
-        q9_religion_other: cleanM.q9_religion_other || null,
-        q10a_sc_st: Number(cleanM.q10a_sc_st) || 3,
-        q10b_caste_code: cleanM.q10b_caste_code || null,
-        q10c_caste_name: cleanM.q10c_caste_name || null,
-        q11_father_in_hh: !!cleanM.q11_father_in_hh,
-        q11_father_serial_no: cleanM.q11_father_serial_no ? Number(cleanM.q11_father_serial_no) : null,
-        q11_father_name: cleanM.q11_father_name || null,
-        q11_father_dob: cleanM.q11_father_dob || null,
-        q11_father_birthplace: cleanM.q11_father_birthplace || null,
-        q11_father_alive: cleanM.q11_father_alive !== undefined ? !!cleanM.q11_father_alive : null,
-        q11_father_religion: cleanM.q11_father_religion ? Number(cleanM.q11_father_religion) : null,
-        q12_mother_in_hh: !!cleanM.q12_mother_in_hh,
-        q12_mother_serial_no: cleanM.q12_mother_serial_no ? Number(cleanM.q12_mother_serial_no) : null,
-        q12_mother_name: cleanM.q12_mother_name || null,
-        q12_mother_dob: cleanM.q12_mother_dob || null,
-        q12_mother_birthplace: cleanM.q12_mother_birthplace || null,
-        q12_mother_alive: cleanM.q12_mother_alive !== undefined ? !!cleanM.q12_mother_alive : null,
-        q12_mother_religion: cleanM.q12_mother_religion ? Number(cleanM.q12_mother_religion) : null,
-        q13a_disabled: Number(cleanM.q13a_disabled) || 2,
-        q13b_disability_types: Array.isArray(cleanM.q13b_disability_types) ? cleanM.q13b_disability_types.map(Number) : [],
-        q14a_mother_tongue: cleanM.q14a_mother_tongue || 'हिन्दी',
-        q14b_other_languages: Array.isArray(cleanM.q14b_other_languages) ? cleanM.q14b_other_languages : (cleanM.q14b_other_lang1 ? [cleanM.q14b_other_lang1, cleanM.q14c_other_lang2].filter(Boolean) : []),
-        q15a_literacy: cleanM.q15a_literacy ? Number(cleanM.q15a_literacy) : null,
-        q15b_digital_literate: cleanM.q15b_digital_literate ? Number(cleanM.q15b_digital_literate) : null,
-        q16_education_status: cleanM.q16_education_status ? Number(cleanM.q16_education_status) : null,
-        q17a_highest_education: cleanM.q17a_highest_education !== undefined ? Number(cleanM.q17a_highest_education) : null,
-        q17b_subject: cleanM.q17b_subject ? Number(cleanM.q17b_subject) : null,
-        q18_work_last_year: cleanM.q18_work_last_year ? Number(cleanM.q18_work_last_year) : 4,
-        q19_economic_activity: cleanM.q19_economic_activity ? Number(cleanM.q19_economic_activity) : null,
-        q20_occupation: cleanM.q20_occupation || null,
-        q21_industry: cleanM.q21_industry || null,
-        q22_worker_class: cleanM.q22_worker_class ? Number(cleanM.q22_worker_class) : null,
-        q23_non_economic_activity: cleanM.q23_non_economic_activity ? Number(cleanM.q23_non_economic_activity) : null,
-        q24_seeking_work: cleanM.q24_seeking_work ? Number(cleanM.q24_seeking_work) : null,
-        q25a_travel_distance_km: cleanM.q25a_travel_distance_km ? Number(cleanM.q25a_travel_distance_km) : null,
-        q25b_travel_time_min: cleanM.q25b_travel_time_min ? Number(cleanM.q25b_travel_time_min) : null,
-        q25c_travel_mode: cleanM.q25c_travel_mode !== undefined ? Number(cleanM.q25c_travel_mode) : null,
-        q26_birth_place_type: cleanM.q26_birth_place_type || 'here',
-        q26_birth_place_details: cleanM.q26_birth_place_details || [cleanM.q26_village, cleanM.q26_district, cleanM.q26_state, cleanM.q26_country].filter(Boolean).join(', ') || null,
-        q27_last_residence_type: cleanM.q27_last_residence_type || 'here',
-        q27_last_residence_details: cleanM.q27_last_residence_details || [cleanM.q27_village, cleanM.q27_district, cleanM.q27_state, cleanM.q27_country].filter(Boolean).join(', ') || null,
-        q27b_rural_urban: cleanM.q27b_rural_urban ? Number(cleanM.q27b_rural_urban) : 1,
-        q28_migration_reason: cleanM.q28_migration_reason ? Number(cleanM.q28_migration_reason) : null,
-        q29_residence_duration_years: cleanM.q29_residence_duration_years ? Number(cleanM.q29_residence_duration_years) : null,
-        q30_permanent_address_same: !!cleanM.q30_permanent_address_same,
-        q30_permanent_address: cleanM.q30_permanent_address || null,
-        q31_children_ever_born_female: Number(cleanM.q31_children_ever_born_female) || 0,
-        q31_children_ever_born_male: Number(cleanM.q31_children_ever_born_male) || 0,
-        q32_children_surviving_female: Number(cleanM.q32_children_surviving_female) || 0,
-        q32_children_surviving_male: Number(cleanM.q32_children_surviving_male) || 0,
-        q33_children_born_last_year_female: Number(cleanM.q33_children_born_last_year_female) || 0,
-        q33_children_born_last_year_male: Number(cleanM.q33_children_born_last_year_male) || 0,
-        q34a_covid_vaccinated: cleanM.q34a_covid_vaccinated ? Number(cleanM.q34a_covid_vaccinated) : null,
-        q34b_covid_vaccine_place: cleanM.q34b_covid_vaccine_place || null,
-        q35_bank_accounts_count: Number(cleanM.q35_bank_accounts_count) || 1,
-        q36_mobile_number: cleanM.q36_mobile_number || null,
-        q37_aadhaar_number: cleanM.q37_aadhaar_number || null,
-        q38_voter_id_epic: cleanM.q38_voter_id_epic || null,
-        q39_passport_number: cleanM.q39_passport_number || null,
-        q40_driving_license: cleanM.q40_driving_license ? Number(cleanM.q40_driving_license) : null
+    if (!wasModifiedDuringUpload) {
+      await db.transaction('rw', db.households, db.members, async () => {
+        if (hhMemberFailures === 0) {
+          await db.households.update(hh.local_id, {
+            sync_status: 'synced',
+            supabase_id: supabaseHouseholdId
+          });
+          syncedHhCount++;
+        } else {
+          // Keep household as pending so failed members are guaranteed to retry, but store supabase_id
+          await db.households.update(hh.local_id, {
+            supabase_id: supabaseHouseholdId
+          });
+        }
+
+        if (succeededLocalIds.length > 0) {
+          const succeededSet = new Set(succeededLocalIds);
+          const toMarkSynced = cleanMembers
+            .filter((cm) => succeededSet.has(cm.local_id))
+            .map((cm) => ({ ...cm, sync_status: 'synced' }));
+          if (toMarkSynced.length > 0) {
+            await db.members.bulkPut(toMarkSynced);
+            syncedMemCount += toMarkSynced.length;
+          }
+        }
       });
-
-      const { success: mSuccess, error: mError } = await safeUpsertMemberRecord(supabase, memberPayload);
-
-      if (!mSuccess) {
-        console.error('सदस्य अपलोड त्रुटि:', mError);
-        errors.push(`सदस्य ${cleanM.q1_name || m.q1_name}: ${mError.message}`);
-      } else {
-        await db.members.update(cleanM.local_id || memberLocalId, { sync_status: 'synced', local_id: memberLocalId });
-        syncedMemCount++;
-      }
     }
   }
 
   // ─── SECOND PASS: Sync orphaned pending members whose household is already synced ───
-  // This covers the case where the household was marked 'synced' on a previous attempt
-  // but the member upserts failed silently — those members are still 'pending' locally.
   try {
     const allPendingMembers = await db.members.where('sync_status').equals('pending').toArray();
-    for (const m of allPendingMembers) {
-      const cleanM = sanitizeForPostgres(m);
-      if (JSON.stringify(cleanM) !== JSON.stringify(m)) {
-        await db.members.put(cleanM);
+    if (allPendingMembers.length > 0) {
+      const allLocalHhs = await db.households.toArray();
+      const hhMap = new Map(allLocalHhs.map((h) => [h.local_id, h]));
+
+      const groupedByParent = new Map();
+      for (const m of allPendingMembers) {
+        const cleanM = sanitizeForPostgres(m);
+        const parentHh = hhMap.get(cleanM.household_local_id || m.household_local_id || '');
+        if (!parentHh || !parentHh.supabase_id) continue;
+        if (!cleanM.local_id) {
+          cleanM.local_id = `mem_${parentHh.local_id}_${cleanM.serial_no}_${Math.random().toString(36).substring(2, 6)}`;
+        }
+        if (!groupedByParent.has(parentHh.local_id)) {
+          groupedByParent.set(parentHh.local_id, { parentHh, members: [] });
+        }
+        groupedByParent.get(parentHh.local_id).members.push(cleanM);
       }
 
-      // Find parent household (must be synced and have a supabase_id)
-      const parentHh = await db.households
-        .where('local_id')
-        .equals(cleanM.household_local_id || m.household_local_id || '')
-        .first();
-      if (!parentHh || !parentHh.supabase_id) continue; // parent not yet synced — skip
+      const orphanSynced = [];
+      for (const { parentHh, members: groupMembers } of groupedByParent.values()) {
+        const payloads = groupMembers.map((cm) => buildMemberPayload(cm, parentHh.supabase_id, parentHh.local_id));
+        const batchRes = await safeUpsertMemberBatch(supabase, payloads);
+        if (batchRes.success) {
+          groupMembers.forEach((cm) => orphanSynced.push({ ...cm, sync_status: 'synced' }));
+        } else {
+          for (let i = 0; i < payloads.length; i++) {
+            const p = payloads[i];
+            const { success: mSuccess2, error: mError2 } = await safeUpsertMemberRecord(supabase, p);
+            if (!mSuccess2) {
+              console.error('अनाथ सदस्य अपलोड त्रुटि:', mError2);
+              errors.push(`अनाथ सदस्य ${p.q1_name || groupMembers[i]?.q1_name}: ${mError2.message}`);
+            } else {
+              orphanSynced.push({ ...groupMembers[i], sync_status: 'synced' });
+            }
+          }
+        }
+      }
 
-      const supabaseHouseholdId = parentHh.supabase_id;
-      const memberLocalId = cleanM.local_id || m.local_id || `mem_${parentHh.local_id}_${cleanM.serial_no}_${Math.random().toString(36).substring(2, 6)}`;
-
-      const memberPayload = sanitizeForPostgres({
-        local_id: memberLocalId,
-        household_id: supabaseHouseholdId,
-        serial_no: Number(cleanM.serial_no),
-        q1_name: cleanM.q1_name || 'अज्ञात',
-        q2_relationship: Number(cleanM.q2_relationship) || 1,
-        q3_gender: Number(cleanM.q3_gender) || 1,
-        q4a_dob: cleanM.q4a_dob || null,
-        q4b_age: Number(cleanM.q4b_age) || 0,
-        q5_marital_status: Number(cleanM.q5_marital_status) || 1,
-        q6_age_at_marriage: cleanM.q6_age_at_marriage ? Number(cleanM.q6_age_at_marriage) : null,
-        q7_spouse_serial_no: cleanM.q7_spouse_serial_no ? String(cleanM.q7_spouse_serial_no) : null,
-        q8_nationality: cleanM.q8_nationality || 'भारत',
-        q9_religion: Number(cleanM.q9_religion) || 1,
-        q9_religion_other: cleanM.q9_religion_other || null,
-        q10a_sc_st: Number(cleanM.q10a_sc_st) || 3,
-        q10b_caste_code: cleanM.q10b_caste_code || null,
-        q10c_caste_name: cleanM.q10c_caste_name || null,
-        q11_father_in_hh: !!cleanM.q11_father_in_hh,
-        q11_father_serial_no: cleanM.q11_father_serial_no ? Number(cleanM.q11_father_serial_no) : null,
-        q11_father_name: cleanM.q11_father_name || null,
-        q11_father_dob: cleanM.q11_father_dob || null,
-        q11_father_birthplace: cleanM.q11_father_birthplace || null,
-        q11_father_alive: cleanM.q11_father_alive !== undefined ? !!cleanM.q11_father_alive : null,
-        q11_father_religion: cleanM.q11_father_religion ? Number(cleanM.q11_father_religion) : null,
-        q12_mother_in_hh: !!cleanM.q12_mother_in_hh,
-        q12_mother_serial_no: cleanM.q12_mother_serial_no ? Number(cleanM.q12_mother_serial_no) : null,
-        q12_mother_name: cleanM.q12_mother_name || null,
-        q12_mother_dob: cleanM.q12_mother_dob || null,
-        q12_mother_birthplace: cleanM.q12_mother_birthplace || null,
-        q12_mother_alive: cleanM.q12_mother_alive !== undefined ? !!cleanM.q12_mother_alive : null,
-        q12_mother_religion: cleanM.q12_mother_religion ? Number(cleanM.q12_mother_religion) : null,
-        q13a_disabled: Number(cleanM.q13a_disabled) || 2,
-        q13b_disability_types: Array.isArray(cleanM.q13b_disability_types) ? cleanM.q13b_disability_types.map(Number) : [],
-        q14a_mother_tongue: cleanM.q14a_mother_tongue || 'हिन्दी',
-        q14b_other_languages: Array.isArray(cleanM.q14b_other_languages) ? cleanM.q14b_other_languages : (cleanM.q14b_other_lang1 ? [cleanM.q14b_other_lang1, cleanM.q14c_other_lang2].filter(Boolean) : []),
-        q15a_literacy: cleanM.q15a_literacy ? Number(cleanM.q15a_literacy) : null,
-        q15b_digital_literate: cleanM.q15b_digital_literate ? Number(cleanM.q15b_digital_literate) : null,
-        q16_education_status: cleanM.q16_education_status ? Number(cleanM.q16_education_status) : null,
-        q17a_highest_education: cleanM.q17a_highest_education !== undefined ? Number(cleanM.q17a_highest_education) : null,
-        q17b_subject: cleanM.q17b_subject ? Number(cleanM.q17b_subject) : null,
-        q18_work_last_year: cleanM.q18_work_last_year ? Number(cleanM.q18_work_last_year) : 4,
-        q19_economic_activity: cleanM.q19_economic_activity ? Number(cleanM.q19_economic_activity) : null,
-        q20_occupation: cleanM.q20_occupation || null,
-        q21_industry: cleanM.q21_industry || null,
-        q22_worker_class: cleanM.q22_worker_class ? Number(cleanM.q22_worker_class) : null,
-        q23_non_economic_activity: cleanM.q23_non_economic_activity ? Number(cleanM.q23_non_economic_activity) : null,
-        q24_seeking_work: cleanM.q24_seeking_work ? Number(cleanM.q24_seeking_work) : null,
-        q25a_travel_distance_km: cleanM.q25a_travel_distance_km ? Number(cleanM.q25a_travel_distance_km) : null,
-        q25b_travel_time_min: cleanM.q25b_travel_time_min ? Number(cleanM.q25b_travel_time_min) : null,
-        q25c_travel_mode: cleanM.q25c_travel_mode !== undefined ? Number(cleanM.q25c_travel_mode) : null,
-        q26_birth_place_type: cleanM.q26_birth_place_type || 'here',
-        q26_birth_place_details: cleanM.q26_birth_place_details || [cleanM.q26_village, cleanM.q26_district, cleanM.q26_state, cleanM.q26_country].filter(Boolean).join(', ') || null,
-        q27_last_residence_type: cleanM.q27_last_residence_type || 'here',
-        q27_last_residence_details: cleanM.q27_last_residence_details || [cleanM.q27_village, cleanM.q27_district, cleanM.q27_state, cleanM.q27_country].filter(Boolean).join(', ') || null,
-        q27b_rural_urban: cleanM.q27b_rural_urban ? Number(cleanM.q27b_rural_urban) : 1,
-        q28_migration_reason: cleanM.q28_migration_reason ? Number(cleanM.q28_migration_reason) : null,
-        q29_residence_duration_years: cleanM.q29_residence_duration_years ? Number(cleanM.q29_residence_duration_years) : null,
-        q30_permanent_address_same: !!cleanM.q30_permanent_address_same,
-        q30_permanent_address: cleanM.q30_permanent_address || null,
-        q31_children_ever_born_female: Number(cleanM.q31_children_ever_born_female) || 0,
-        q31_children_ever_born_male: Number(cleanM.q31_children_ever_born_male) || 0,
-        q32_children_surviving_female: Number(cleanM.q32_children_surviving_female) || 0,
-        q32_children_surviving_male: Number(cleanM.q32_children_surviving_male) || 0,
-        q33_children_born_last_year_female: Number(cleanM.q33_children_born_last_year_female) || 0,
-        q33_children_born_last_year_male: Number(cleanM.q33_children_born_last_year_male) || 0,
-        q34a_covid_vaccinated: cleanM.q34a_covid_vaccinated ? Number(cleanM.q34a_covid_vaccinated) : null,
-        q34b_covid_vaccine_place: cleanM.q34b_covid_vaccine_place || null,
-        q35_bank_accounts_count: Number(cleanM.q35_bank_accounts_count) || 1,
-        q36_mobile_number: cleanM.q36_mobile_number || null,
-        q37_aadhaar_number: cleanM.q37_aadhaar_number || null,
-        q38_voter_id_epic: cleanM.q38_voter_id_epic || null,
-        q39_passport_number: cleanM.q39_passport_number || null,
-        q40_driving_license: cleanM.q40_driving_license ? Number(cleanM.q40_driving_license) : null
-      });
-
-      const { success: mSuccess2, error: mError2 } = await safeUpsertMemberRecord(supabase, memberPayload);
-
-      if (!mSuccess2) {
-        console.error('अनाथ सदस्य अपलोड त्रुटि:', mError2);
-        errors.push(`अनाथ सदस्य ${cleanM.q1_name || m.q1_name}: ${mError2.message}`);
-      } else {
-        await db.members.update(cleanM.local_id || memberLocalId, { sync_status: 'synced', local_id: memberLocalId });
-        syncedMemCount++;
+      if (orphanSynced.length > 0) {
+        await db.members.bulkPut(orphanSynced);
+        syncedMemCount += orphanSynced.length;
       }
     }
   } catch (orphanErr) {
@@ -583,7 +752,34 @@ export const pushPendingLocalData = async (supabase) => {
 };
 
 /**
+ * Fetches ALL rows from a Supabase table using 1000-row range pagination
+ * so datasets >1000 rows (e.g. 81+ households with ~1000+ members) are NEVER truncated!
+ */
+async function fetchAllRemoteRows(supabase, table, orderCol, ascending = true) {
+  const PAGE_SIZE = 1000;
+  const allRows = [];
+  let from = 0;
+
+  while (true) {
+    const { data, error } = await supabase
+      .from(table)
+      .select('*')
+      .order(orderCol, { ascending })
+      .range(from, from + PAGE_SIZE - 1);
+
+    if (error) return { data: null, error };
+    if (!data || data.length === 0) break;
+    allRows.push(...data);
+    if (data.length < PAGE_SIZE) break;
+    from += PAGE_SIZE;
+  }
+
+  return { data: allRows, error: null };
+}
+
+/**
  * 2. PULL: Downloads remote households and members from Supabase into local Dexie IndexedDB
+ * Uses paginated fetches, single in-memory diff, and 1 atomic bulkPut transaction for extreme speed.
  */
 export const pullRemoteData = async (supabase) => {
   // 0. Flush any pending offline deletions first
@@ -610,88 +806,169 @@ export const pullRemoteData = async (supabase) => {
     saveDeletedHouseholdIds(deletedQueue);
   }
 
-  // 1. Fetch all remote households from Supabase
-  const { data: remoteHhs, error: hhErr } = await supabase
-    .from('households')
-    .select('*')
-    .order('created_at', { ascending: false });
+  // 1 & 2. Fetch ALL remote households and members in parallel (paginated)
+  const [hhRes, memRes] = await Promise.all([
+    fetchAllRemoteRows(supabase, 'households', 'created_at', false),
+    fetchAllRemoteRows(supabase, 'members', 'serial_no', true)
+  ]);
 
-  if (hhErr) {
-    console.error('Remote households fetch error:', hhErr);
-    throw new Error('परिवार डाउनलोड त्रुटि: ' + hhErr.message);
+  if (hhRes.error) {
+    console.error('Remote households fetch error:', hhRes.error);
+    throw new Error('परिवार डाउनलोड त्रुटि: ' + hhRes.error.message);
+  }
+  if (memRes.error) {
+    console.error('Remote members fetch error:', memRes.error);
+    throw new Error('सदस्य डाउनलोड त्रुटि: ' + memRes.error.message);
   }
 
-  // 2. Fetch all remote members from Supabase
-  const { data: remoteMems, error: memErr } = await supabase
-    .from('members')
-    .select('*')
-    .order('serial_no', { ascending: true });
-
-  if (memErr) {
-    console.error('Remote members fetch error:', memErr);
-    throw new Error('सदस्य डाउनलोड त्रुटि: ' + memErr.message);
-  }
+  const remoteHhs = hhRes.data || [];
+  const remoteMems = memRes.data || [];
 
   // Filter out any remote household that was queued for deletion
-  const activeRemoteHhs = (remoteHhs || []).filter((rh) => !deletedQueue.has(rh.local_id || rh.id));
-
-  // 3. Bidirectional Remote Deletion Propagation:
-  // If a local household was already synced, but is no longer present on the cloud,
-  // it was deleted on another device or directly on Supabase! Delete it locally too.
+  const activeRemoteHhs = remoteHhs.filter((rh) => !deletedQueue.has(rh.local_id || rh.id));
   const remoteLocalIdSet = new Set(activeRemoteHhs.map((r) => r.local_id || r.id));
-  const localHouseholds = await db.households.toArray();
+
+  // Read local tables ONCE into memory Maps (replaces 1000+ sequential IndexedDB gets!)
+  const [localHouseholds, localMembers] = await Promise.all([
+    db.households.toArray(),
+    db.members.toArray()
+  ]);
+
+  const localHhMap = new Map(localHouseholds.map((h) => [h.local_id, h]));
+  const localMemMap = new Map(localMembers.map((m) => [m.local_id, m]));
+  const pendingHhIds = new Set(
+    localHouseholds.filter((h) => h.sync_status === 'pending').map((h) => h.local_id)
+  );
+
+  // 3. Bidirectional Remote Deletion Propagation
+  const hhIdsToDelete = [];
+  const memIdsToDelete = [];
+  const deletedHhSet = new Set();
+
   for (const lh of localHouseholds) {
     if (lh.sync_status === 'synced' && !remoteLocalIdSet.has(lh.local_id)) {
-      await db.households.delete(lh.local_id);
-      await db.members.where('household_local_id').equals(lh.local_id).delete();
+      hhIdsToDelete.push(lh.local_id);
+      deletedHhSet.add(lh.local_id);
+    }
+  }
+
+  // Track active remote members to clean up members deleted on other devices for synced households
+  const supabaseIdToLocalId = {};
+  for (const rh of activeRemoteHhs) {
+    supabaseIdToLocalId[rh.id] = rh.local_id || rh.id;
+  }
+  const remoteMemLocalIdSet = new Set(remoteMems.map((rm) => rm.local_id || rm.id));
+
+  for (const lm of localMembers) {
+    if (deletedHhSet.has(lm.household_local_id)) {
+      memIdsToDelete.push(lm.local_id);
+    } else if (
+      lm.sync_status === 'synced' &&
+      !pendingHhIds.has(lm.household_local_id) &&
+      !remoteMemLocalIdSet.has(lm.local_id)
+    ) {
+      // Member was removed on another device
+      memIdsToDelete.push(lm.local_id);
     }
   }
 
   let downloadedHhCount = 0;
   let downloadedMemCount = 0;
-
-  // Build Supabase ID -> local_id mapping
-  const supabaseIdToLocalId = {};
+  const hhsToPut = [];
+  const memsToPut = [];
 
   for (const rh of activeRemoteHhs) {
     const localId = rh.local_id || rh.id;
-    supabaseIdToLocalId[rh.id] = localId;
+    const existing = localHhMap.get(localId);
 
-    const existing = await db.households.get(localId);
-    // Only update if existing record is already synced or does not exist locally
     if (!existing || existing.sync_status === 'synced') {
-      await db.households.put({
+      const mergedHh = {
         ...rh,
         local_id: localId,
         village_section: String(rh.village_section || '1'),
         sync_status: 'synced',
         supabase_id: rh.id
-      });
+      };
+      if (!existing || existing.updated_at !== mergedHh.updated_at || existing.status !== mergedHh.status) {
+        hhsToPut.push(mergedHh);
+      }
       if (!existing) downloadedHhCount++;
     }
   }
 
-  for (const rm of (remoteMems || [])) {
+  // Local-only / extended granular fields to preserve if remote table lacks those columns
+  const granularFieldsToPreserve = [
+    'q10a_sc',
+    'q10b_st',
+    'q11_father_birth_state',
+    'q11_father_birth_district',
+    'q11_father_birth_village',
+    'q12_mother_birth_state',
+    'q12_mother_birth_district',
+    'q12_mother_birth_village',
+    'q14b_other_lang1',
+    'q14c_other_lang2',
+    'q26_birth_state',
+    'q26_birth_district',
+    'q26_birth_village',
+    'q27_last_residence_state',
+    'q27_last_residence_district',
+    'q27_last_residence_village',
+    'marriage_year'
+  ];
+
+  for (const rm of remoteMems) {
     const memLocalId = rm.local_id || rm.id;
     const parentLocalId = supabaseIdToLocalId[rm.household_id] || rm.household_id;
 
-    if (deletedQueue.has(parentLocalId)) continue;
+    // CRITICAL: Never resurrect/overwrite members for locally deleted or locally pending-edit households!
+    if (deletedQueue.has(parentLocalId) || pendingHhIds.has(parentLocalId)) continue;
 
-    const existing = await db.members.get(memLocalId);
+    const existing = localMemMap.get(memLocalId);
     if (!existing || existing.sync_status === 'synced') {
-      await db.members.put({
+      const mergedMem = {
         ...rm,
         local_id: memLocalId,
         household_local_id: parentLocalId,
         sync_status: 'synced'
-      });
+      };
+
+      // Preserve local granular dropdown fields if remote row did not return them
+      if (existing) {
+        for (const field of granularFieldsToPreserve) {
+          if ((mergedMem[field] === undefined || mergedMem[field] === null || mergedMem[field] === '') &&
+              existing[field] !== undefined && existing[field] !== null && existing[field] !== '') {
+            mergedMem[field] = existing[field];
+          }
+        }
+      }
+
+      // Rehydrate q14b_other_lang1 / q14c_other_lang2 from remote array so MemberModal edits never appear blank
+      if (Array.isArray(mergedMem.q14b_other_languages) && mergedMem.q14b_other_languages.length > 0) {
+        if (!mergedMem.q14b_other_lang1) mergedMem.q14b_other_lang1 = mergedMem.q14b_other_languages[0] || '';
+        if (!mergedMem.q14c_other_lang2) mergedMem.q14c_other_lang2 = mergedMem.q14b_other_languages[1] || '';
+      }
+
+      if (!existing || existing.updated_at !== mergedMem.updated_at) {
+        memsToPut.push(mergedMem);
+      }
       if (!existing) downloadedMemCount++;
     }
   }
 
+  // Execute all local IndexedDB updates in ONE single atomic transaction!
+  if (hhIdsToDelete.length > 0 || memIdsToDelete.length > 0 || hhsToPut.length > 0 || memsToPut.length > 0) {
+    await db.transaction('rw', db.households, db.members, async () => {
+      if (hhIdsToDelete.length > 0) await db.households.bulkDelete(hhIdsToDelete);
+      if (memIdsToDelete.length > 0) await db.members.bulkDelete(memIdsToDelete);
+      if (hhsToPut.length > 0) await db.households.bulkPut(hhsToPut);
+      if (memsToPut.length > 0) await db.members.bulkPut(memsToPut);
+    });
+  }
+
   return {
     totalRemoteHhs: activeRemoteHhs.length,
-    totalRemoteMems: (remoteMems || []).length,
+    totalRemoteMems: remoteMems.length,
     downloadedHhCount,
     downloadedMemCount
   };
@@ -706,9 +983,12 @@ export const deleteHouseholdRecord = async (localId) => {
   if (!localId) return { success: false };
 
   try {
-    // 1. Delete immediately from local Dexie IndexedDB
-    await db.households.delete(localId);
-    await db.members.where('household_local_id').equals(localId).delete();
+    // 1. Delete immediately and atomically from local Dexie IndexedDB
+    await db.transaction('rw', db.households, db.members, async () => {
+      await db.households.delete(localId);
+      await db.members.where('household_local_id').equals(localId).delete();
+    });
+    notifyDataUpdated();
 
     // 2. Record in deletion tracking queue to prevent resurrection by concurrent pulls
     const deletedSet = getDeletedHouseholdIds();
@@ -1011,8 +1291,56 @@ export const pullSettingsFromCloud = async (supabase) => {
   return syncSettingsBidirectional(supabase);
 };
 
+// Global sync lock prevents concurrent syncPendingData() calls from racing & overwriting newer local edits
+let inFlightSyncPromise = null;
+let queuedResyncRequested = false;
+
+async function runSyncCycle(supabase) {
+  // 0. Auto-heal any dirty Unicode or null bytes stored in local Dexie database
+  await sanitizeAllLocalDexieRecords();
+
+  // 1. Smart bidirectional settings & sections sync (reconciles timestamps, prevents overwrite, merges sections)
+  const settingsSync = await syncSettingsBidirectional(supabase);
+
+  // 2. Push local pending households and members to cloud
+  const { syncedHhCount, syncedMemCount, errors: pushErrors } = await pushPendingLocalData(supabase);
+
+  // 3. Pull remote households and members from cloud into local IndexedDB
+  const { totalRemoteHhs, totalRemoteMems, downloadedHhCount, downloadedMemCount } = await pullRemoteData(supabase);
+
+  notifyDataUpdated();
+
+  if (pushErrors && pushErrors.length > 0) {
+    return {
+      success: false,
+      message: `आंशिक त्रुटि: ${pushErrors[0]} (${syncedHhCount} अपलोड, ${downloadedHhCount} डाउनलोड)`
+    };
+  }
+
+  let msg = '';
+  if (syncedHhCount > 0 || downloadedHhCount > 0) {
+    msg = `समन्वय सफल: ${syncedHhCount} परिवार अपलोड, ${downloadedHhCount} डाउनलोड (कुल ${totalRemoteHhs} परिवार व प्रभाग सेटिंग्स सुरक्षित)`;
+  } else {
+    msg = `संपूर्ण डेटा समन्वित है: ${totalRemoteHhs} परिवार, ${totalRemoteMems} सदस्य व प्रभाग सेटिंग्स क्लाउड पर सुरक्षित`;
+  }
+
+  return {
+    success: true,
+    syncedHhCount,
+    syncedMemCount,
+    downloadedHhCount,
+    downloadedMemCount,
+    totalRemoteHhs,
+    totalRemoteMems,
+    settingsUpdated: settingsSync.updated,
+    updatedSettings: settingsSync.settings,
+    message: msg
+  };
+}
+
 /**
  * 5. FULL TWO-WAY COMPLETE SYNC (Households, Members & Settings across devices)
+ * Serialized with an in-flight mutex so rapid saves or parallel UI triggers never race.
  */
 export const syncPendingData = async () => {
   if (!navigator.onLine) {
@@ -1024,45 +1352,32 @@ export const syncPendingData = async () => {
     return { success: false, message: 'कृपया सेटिंग्स (⚙️) में प्रोजेक्ट URL व Anon Key प्रविष्ट करें' };
   }
 
-  try {
-    // 0. Auto-heal any dirty Unicode or null bytes stored in local Dexie database
-    await sanitizeAllLocalDexieRecords();
-
-    // 1. Smart bidirectional settings & sections sync (reconciles timestamps, prevents overwrite, merges sections)
-    const settingsSync = await syncSettingsBidirectional(supabase);
-
-    // 2. Push local pending households and members to cloud
-    const { syncedHhCount, syncedMemCount, errors: pushErrors } = await pushPendingLocalData(supabase);
-
-    // 3. Pull remote households and members from cloud into local IndexedDB
-    const { totalRemoteHhs, totalRemoteMems, downloadedHhCount, downloadedMemCount } = await pullRemoteData(supabase);
-
-    if (pushErrors && pushErrors.length > 0) {
-      return {
-        success: false,
-        message: `आंशिक त्रुटि: ${pushErrors[0]} (${syncedHhCount} अपलोड, ${downloadedHhCount} डाउनलोड)`
-      };
-    }
-
-    let msg = '';
-    if (syncedHhCount > 0 || downloadedHhCount > 0) {
-      msg = `समन्वय सफल: ${syncedHhCount} परिवार अपलोड, ${downloadedHhCount} डाउनलोड (कुल ${totalRemoteHhs} परिवार व प्रभाग सेटिंग्स सुरक्षित)`;
-    } else {
-      msg = `संपूर्ण डेटा समन्वित है: ${totalRemoteHhs} परिवार, ${totalRemoteMems} सदस्य व प्रभाग सेटिंग्स क्लाउड पर सुरक्षित`;
-    }
-
-    return {
-      success: true,
-      syncedHhCount,
-      downloadedHhCount,
-      totalRemoteHhs,
-      totalRemoteMems,
-      settingsUpdated: settingsSync.updated,
-      updatedSettings: settingsSync.settings,
-      message: msg
-    };
-  } catch (err) {
-    console.error('द्विमार्गी समन्वय विफलता:', err);
-    return { success: false, message: 'समन्वय त्रुटि: ' + (err.message || err) };
+  if (inFlightSyncPromise) {
+    queuedResyncRequested = true;
+    return inFlightSyncPromise;
   }
+
+  inFlightSyncPromise = (async () => {
+    try {
+      let lastResult = await runSyncCycle(supabase);
+      // If another save occurred while sync was running, run one quick follow-up push/pull
+      if (queuedResyncRequested) {
+        queuedResyncRequested = false;
+        const pendingLeft = await db.households.where('sync_status').equals('pending').count();
+        const pendingMemsLeft = await db.members.where('sync_status').equals('pending').count();
+        if (pendingLeft > 0 || pendingMemsLeft > 0) {
+          lastResult = await runSyncCycle(supabase);
+        }
+      }
+      return lastResult;
+    } catch (err) {
+      console.error('द्विमार्गी समन्वय विफलता:', err);
+      return { success: false, message: 'समन्वय त्रुटि: ' + (err.message || err) };
+    } finally {
+      inFlightSyncPromise = null;
+      queuedResyncRequested = false;
+    }
+  })();
+
+  return inFlightSyncPromise;
 };

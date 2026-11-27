@@ -183,6 +183,25 @@ CREATE TABLE IF NOT EXISTS members (
     synced_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- Migrations for granular birthplace, last residence, other language, and marriage fields on members
+ALTER TABLE members ADD COLUMN IF NOT EXISTS q10a_sc INTEGER;
+ALTER TABLE members ADD COLUMN IF NOT EXISTS q10b_st INTEGER;
+ALTER TABLE members ADD COLUMN IF NOT EXISTS q11_father_birth_state TEXT;
+ALTER TABLE members ADD COLUMN IF NOT EXISTS q11_father_birth_district TEXT;
+ALTER TABLE members ADD COLUMN IF NOT EXISTS q11_father_birth_village TEXT;
+ALTER TABLE members ADD COLUMN IF NOT EXISTS q12_mother_birth_state TEXT;
+ALTER TABLE members ADD COLUMN IF NOT EXISTS q12_mother_birth_district TEXT;
+ALTER TABLE members ADD COLUMN IF NOT EXISTS q12_mother_birth_village TEXT;
+ALTER TABLE members ADD COLUMN IF NOT EXISTS q14b_other_lang1 TEXT;
+ALTER TABLE members ADD COLUMN IF NOT EXISTS q14c_other_lang2 TEXT;
+ALTER TABLE members ADD COLUMN IF NOT EXISTS q26_birth_state TEXT;
+ALTER TABLE members ADD COLUMN IF NOT EXISTS q26_birth_district TEXT;
+ALTER TABLE members ADD COLUMN IF NOT EXISTS q26_birth_village TEXT;
+ALTER TABLE members ADD COLUMN IF NOT EXISTS q27_last_residence_state TEXT;
+ALTER TABLE members ADD COLUMN IF NOT EXISTS q27_last_residence_district TEXT;
+ALTER TABLE members ADD COLUMN IF NOT EXISTS q27_last_residence_village TEXT;
+ALTER TABLE members ADD COLUMN IF NOT EXISTS marriage_year TEXT;
+
 -- 5. Indexes for Rapid Searching and Querying
 CREATE INDEX IF NOT EXISTS idx_households_location ON households(ward_village_name, village_section, building_no, household_no);
 CREATE INDEX IF NOT EXISTS idx_households_status ON households(status);

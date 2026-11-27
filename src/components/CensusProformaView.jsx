@@ -724,7 +724,7 @@ export default function CensusProformaView({
                             {m.q26_birth_place_type === 'here' ? (
                               <span className="font-bold text-emerald-800">✓ यहीं</span>
                             ) : (
-                              <span>{m.q26_birth_state || m.q26_birth_place_details}</span>
+                              <span>{m.q26_birth_place_details || m.q26_birth_state}</span>
                             )}
                           </td>
 
@@ -734,7 +734,7 @@ export default function CensusProformaView({
                               <span className="font-bold text-emerald-800">✓ जन्म से यहीं</span>
                             ) : (
                               <div>
-                                <span>{m.q27_last_residence_state || m.q27_last_residence_details}</span>
+                                <span>{m.q27_last_residence_details || m.q27_last_residence_state}</span>
                                 <div className="text-[9px] text-slate-500 font-bold">
                                   क्षेत्र: {m.q27b_rural_urban === 2 ? 'शहरी' : 'ग्रामीण'}
                                 </div>

@@ -6,7 +6,7 @@ import HouseholdEntry from './components/HouseholdEntry';
 import HouseholdListView from './components/HouseholdListView';
 import RegisterBookView from './components/RegisterBookView';
 import LocationSettingsModal from './components/LocationSettingsModal';
-import { db, initDefaultSettings } from './db/db';
+import { db, initDefaultSettings, requestPersistentStorage } from './db/db';
 import { syncPendingData } from './db/supabase';
 
 const parsePanjikaUrl = () => {
@@ -82,6 +82,7 @@ export default function App() {
   };
 
   useEffect(() => {
+    requestPersistentStorage();
     initDefaultSettings().then((s) => {
       setSettings(s);
       if (s.active_section) setActiveSection(s.active_section);
@@ -219,7 +220,8 @@ export default function App() {
         activeView={activeView}
         onViewChange={(view) => {
           if (view === 'form' && editingHousehold) {
-            handleCancelEditing();
+            setEditingHousehold(null);
+            setEditingMembers([]);
           }
           setActiveView(view);
         }}

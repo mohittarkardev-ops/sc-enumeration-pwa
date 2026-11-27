@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   UserPlus, 
   Trash2, 
@@ -23,7 +23,7 @@ import {
   UserCheck,
   Check
 } from 'lucide-react';
-import { db } from '../db/db';
+import { db, notifyDataUpdated } from '../db/db';
 import { 
   HOUSEHOLD_TYPE_CODES, 
   RELATIONSHIP_CODES, 
@@ -83,13 +83,29 @@ export default function HouseholdEntry({
   const [activeMemberIndex, setActiveMemberIndex] = useState(null);
   const [feedbackMsg, setFeedbackMsg] = useState('');
   const [formError, setFormError] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+  const [hasRestoredDraft, setHasRestoredDraft] = useState(false);
+  const [sharedDirty, setSharedDirty] = useState({
+    religion: false,
+    socialCategory: false,
+    casteName: false,
+    motherTongue: false
+  });
+
+  const loadedEditIdRef = useRef(null);
+  const initializedNewNumbersRef = useRef(false);
 
   // Active Section Name
   const activeSectionObj = (settings?.sections || []).find((s) => s.id === activeSection);
   const activeSectionName = activeSectionObj ? activeSectionObj.name : `सेक्शन ${activeSection}`;
 
+  // 1. Load editing household ONLY when editingHousehold.local_id changes (never reset on background settings sync!)
   useEffect(() => {
     if (editingHousehold) {
+      if (loadedEditIdRef.current === editingHousehold.local_id) return;
+      loadedEditIdRef.current = editingHousehold.local_id;
+      initializedNewNumbersRef.current = false;
+
       setCurrentLocalId(editingHousehold.local_id);
       setBuildingNo(editingHousehold.building_no);
       setCensusHouseNo(editingHousehold.census_house_no);
@@ -97,7 +113,7 @@ export default function HouseholdEntry({
       setHouseholdType(editingHousehold.household_type || 1);
       setRemarks(editingHousehold.remarks || '');
       setStatus(editingHousehold.status || 'completed');
-      
+
       setIsSelfEnumerated(!!editingHousehold.is_self_enumerated);
       setSeId(editingHousehold.se_id || '');
       setSeHeadName(editingHousehold.head_name || '');
@@ -112,9 +128,44 @@ export default function HouseholdEntry({
         setHhCasteName(editingMembers[0].q10c_caste_name || '');
         setHhMotherTongue(editingMembers[0].q14a_mother_tongue || 'हिन्दी');
       }
-
+      setSharedDirty({ religion: false, socialCategory: false, casteName: false, motherTongue: false });
+      setHasRestoredDraft(false);
       setFeedbackMsg(`संशोधन हेतु परिवार क्रमांक ${editingHousehold.household_no} लोड किया गया।`);
-    } else if (settings) {
+    } else {
+      loadedEditIdRef.current = null;
+    }
+  }, [editingHousehold, editingMembers]);
+
+  // 2. Restore in-progress unsaved draft from IndexedDB on mount (protects against tab kill / reload)
+  useEffect(() => {
+    if (editingHousehold) return;
+    let cancelled = false;
+    db.drafts?.get('active_entry_draft')
+      .then((savedDraft) => {
+        if (cancelled || !savedDraft || !Array.isArray(savedDraft.members) || savedDraft.members.length === 0) return;
+        setMembers(savedDraft.members);
+        if (savedDraft.buildingNo) setBuildingNo(savedDraft.buildingNo);
+        if (savedDraft.censusHouseNo) setCensusHouseNo(savedDraft.censusHouseNo);
+        if (savedDraft.householdNo) setHouseholdNo(savedDraft.householdNo);
+        if (savedDraft.householdType) setHouseholdType(savedDraft.householdType);
+        if (savedDraft.remarks !== undefined) setRemarks(savedDraft.remarks);
+        if (savedDraft.status) setStatus(savedDraft.status);
+        if (savedDraft.hhReligion) setHhReligion(savedDraft.hhReligion);
+        if (savedDraft.hhSocialCategory) setHhSocialCategory(savedDraft.hhSocialCategory);
+        if (savedDraft.hhCasteName !== undefined) setHhCasteName(savedDraft.hhCasteName);
+        if (savedDraft.hhMotherTongue) setHhMotherTongue(savedDraft.hhMotherTongue);
+        if (savedDraft.entryStep) setEntryStep(savedDraft.entryStep);
+        setHasRestoredDraft(true);
+        initializedNewNumbersRef.current = true;
+      })
+      .catch((err) => console.warn('Draft restore notice:', err));
+    return () => { cancelled = true; };
+  }, [editingHousehold]);
+
+  // 3. Apply settings.last_* ONLY once for fresh empty form (never clobber active typing!)
+  useEffect(() => {
+    if (!editingHousehold && !currentLocalId && settings && !initializedNewNumbersRef.current && members.length === 0) {
+      initializedNewNumbersRef.current = true;
       setCurrentLocalId(null);
       setIsSelfEnumerated(false);
       setSeId('');
@@ -124,7 +175,44 @@ export default function HouseholdEntry({
       if (settings.last_census_house_no) setCensusHouseNo(settings.last_census_house_no);
       if (settings.last_household_no) setHouseholdNo(settings.last_household_no);
     }
-  }, [editingHousehold, editingMembers, settings]);
+  }, [editingHousehold, currentLocalId, settings, members.length]);
+
+  // 4. Auto-persist in-progress new household members to IndexedDB drafts
+  useEffect(() => {
+    if (editingHousehold || currentLocalId) return;
+    const timer = setTimeout(() => {
+      if (members.length > 0) {
+        db.drafts?.put({
+          id: 'active_entry_draft',
+          buildingNo,
+          censusHouseNo,
+          householdNo,
+          householdType,
+          remarks,
+          status,
+          hhReligion,
+          hhSocialCategory,
+          hhCasteName,
+          hhMotherTongue,
+          entryStep,
+          members,
+          updated_at: new Date().toISOString()
+        }).catch((err) => console.warn('Auto-draft save notice:', err));
+      }
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [editingHousehold, currentLocalId, members, buildingNo, censusHouseNo, householdNo, householdType, remarks, status, hhReligion, hhSocialCategory, hhCasteName, hhMotherTongue, entryStep]);
+
+  const handleDiscardRestoredDraft = async () => {
+    await db.drafts?.delete('active_entry_draft').catch(() => {});
+    setMembers([]);
+    setRemarks('');
+    setEntryStep(1);
+    setHasRestoredDraft(false);
+    if (settings?.last_building_no) setBuildingNo(settings.last_building_no);
+    if (settings?.last_census_house_no) setCensusHouseNo(settings.last_census_house_no);
+    if (settings?.last_household_no) setHouseholdNo(settings.last_household_no);
+  };
 
   const adjustBuilding = (delta) => {
     const num = parseInt(buildingNo, 10);
@@ -277,6 +365,7 @@ export default function HouseholdEntry({
 
   // Direct Save for Self-Enumerated Household (No member roster needed)
   const handleSaveSelfEnumeratedHousehold = async () => {
+    if (isSaving) return;
     setFormError('');
 
     const cleanBuilding = sanitizeAlphanumeric(buildingNo);
@@ -302,10 +391,11 @@ export default function HouseholdEntry({
       return;
     }
 
+    setIsSaving(true);
     const householdLocalId = currentLocalId || ('hh_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6));
     const numMembers = Math.max(1, parseInt(seTotalMembers, 10) || 1);
 
-    const householdRecord = {
+    const householdRecord = sanitizeForPostgres({
       local_id: householdLocalId,
       enumerator_id: settings?.enumerator_id || 'ENUM-001',
       state_name: settings?.state_name || 'उत्तर प्रदेश (Uttar Pradesh)',
@@ -327,50 +417,63 @@ export default function HouseholdEntry({
       sync_status: 'pending',
       created_at: editingHousehold ? editingHousehold.created_at : new Date().toISOString(),
       updated_at: new Date().toISOString()
-    };
+    });
 
-    await db.households.put(householdRecord);
-
-    // If editing and previous members existed, clear them
-    if (currentLocalId) {
-      await db.members.where('household_local_id').equals(currentLocalId).delete();
-    }
-
-    // Auto-advance
     const nextBuildingNum = pad3(parseInt(cleanBuilding, 10) + 1);
     const nextHouseNum = pad3(parseInt(cleanHouse, 10) + 1);
     const nextHhNum = '001';
 
-    setBuildingNo(nextBuildingNum);
-    setCensusHouseNo(nextHouseNum);
-    setHouseholdNo(nextHhNum);
+    try {
+      await db.transaction('rw', db.households, db.members, db.settings, db.drafts, async () => {
+        await db.households.put(householdRecord);
 
-    await db.settings.update('active_settings', {
-      last_building_no: nextBuildingNum,
-      last_census_house_no: nextHouseNum,
-      last_household_no: nextHhNum
-    });
+        if (currentLocalId) {
+          await db.members.where('household_local_id').equals(currentLocalId).delete();
+        }
 
-    setMembers([]);
-    setRemarks('');
-    setSeId('');
-    setSeHeadName('');
-    setIsSelfEnumerated(false);
-    setCurrentLocalId(null);
-    setEntryStep(1);
+        await db.settings.update('active_settings', {
+          last_building_no: nextBuildingNum,
+          last_census_house_no: nextHouseNum,
+          last_household_no: nextHhNum
+        });
 
-    setFeedbackMsg(`स्व-गणना परिवार (SE ID: ${cleanSe}) सफलतापूर्वक सुरक्षित हुआ।`);
-    setTimeout(() => setFeedbackMsg(''), 5500);
+        await db.drafts?.delete('active_entry_draft');
+      });
 
-    if (navigator.onLine) {
-      syncPendingData().catch((err) => console.warn('Sync notice:', err));
+      notifyDataUpdated();
+
+      setBuildingNo(nextBuildingNum);
+      setCensusHouseNo(nextHouseNum);
+      setHouseholdNo(nextHhNum);
+
+      setMembers([]);
+      setRemarks('');
+      setSeId('');
+      setSeHeadName('');
+      setIsSelfEnumerated(false);
+      setCurrentLocalId(null);
+      setHasRestoredDraft(false);
+      setEntryStep(1);
+
+      setFeedbackMsg(`स्व-गणना परिवार (SE ID: ${cleanSe}) सफलतापूर्वक सुरक्षित हुआ।`);
+      setTimeout(() => setFeedbackMsg(''), 5500);
+
+      if (navigator.onLine) {
+        syncPendingData().catch((err) => console.warn('Sync notice:', err));
+      }
+
+      if (onHouseholdSaved) onHouseholdSaved();
+    } catch (saveErr) {
+      console.error('स्व-गणना परिवार सुरक्षित करने में त्रुटि:', saveErr);
+      setFormError(`डेटा सुरक्षित नहीं हो सका! कृपया पुनः प्रयास करें। (${saveErr.message || saveErr})`);
+    } finally {
+      setIsSaving(false);
     }
-
-    if (onHouseholdSaved) onHouseholdSaved();
   };
 
   // Final Complete Save
   const handleSaveHousehold = async () => {
+    if (isSaving) return;
     setFormError('');
 
     if (members.length === 0) {
@@ -389,8 +492,10 @@ export default function HouseholdEntry({
       return;
     }
 
+    setIsSaving(true);
     const householdLocalId = currentLocalId || ('hh_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6));
-    const head = members[0];
+    const head = members.find((m) => Number(m.serial_no) === 1) || members[0];
+    const nowIso = new Date().toISOString();
 
     const householdRecord = {
       local_id: householdLocalId,
@@ -412,67 +517,93 @@ export default function HouseholdEntry({
       se_id: seId ? seId.toUpperCase() : null,
       remarks: sanitizeText(remarks),
       sync_status: 'pending',
-      created_at: editingHousehold ? editingHousehold.created_at : new Date().toISOString(),
-      updated_at: new Date().toISOString()
+      created_at: editingHousehold ? editingHousehold.created_at : nowIso,
+      updated_at: nowIso
     };
 
-    await db.households.put(sanitizeForPostgres(householdRecord));
-
-    if (currentLocalId) {
-      await db.members.where('household_local_id').equals(currentLocalId).delete();
-    }
-
-    // Apply shared household religion / caste / mother tongue to members who don't have custom ones
-    for (let idx = 0; idx < members.length; idx++) {
-      const mem = members[idx];
+    // Build all member records first, then save atomically
+    const memberRecords = members.map((mem, idx) => {
       const memberLocalId = mem.local_id && !mem.local_id.startsWith('mem_temp_') 
         ? mem.local_id 
         : `mem_${householdLocalId}_${idx + 1}_${Math.random().toString(36).substring(2, 6)}`;
 
-      const memberRecord = {
+      const finalReligion = sharedDirty.religion ? hhReligion : (mem.q9_religion || hhReligion);
+      const finalSocialCat = sharedDirty.socialCategory ? hhSocialCategory : (mem.q10a_sc_st || hhSocialCategory);
+      const finalCasteName = sharedDirty.casteName ? hhCasteName : (mem.q10c_caste_name || hhCasteName);
+      const finalMotherTongue = sharedDirty.motherTongue ? hhMotherTongue : (mem.q14a_mother_tongue || hhMotherTongue);
+
+      return sanitizeForPostgres({
         ...mem,
         local_id: memberLocalId,
         serial_no: idx + 1,
         household_local_id: householdLocalId,
-        q9_religion: mem.q9_religion || hhReligion,
-        q10a_sc_st: mem.q10a_sc_st || hhSocialCategory,
-        q10c_caste_name: mem.q10c_caste_name || hhCasteName,
-        q14a_mother_tongue: mem.q14a_mother_tongue || hhMotherTongue,
+        q9_religion: finalReligion,
+        q10a_sc_st: finalSocialCat,
+        q10a_sc: finalSocialCat === 1 ? 1 : 2,
+        q10b_st: finalSocialCat === 2 ? 1 : 2,
+        q10c_caste_name: finalCasteName,
+        q14a_mother_tongue: finalMotherTongue,
         sync_status: 'pending',
-        created_at: mem.created_at || new Date().toISOString(),
-        updated_at: new Date().toISOString()
-      };
-      await db.members.put(sanitizeForPostgres(memberRecord));
-    }
+        created_at: mem.created_at || nowIso,
+        updated_at: nowIso
+      });
+    });
 
-    // Auto-advance to next building & census house, resetting household to 001
     const nextBuildingNum = pad3(parseInt(cleanBuilding, 10) + 1);
     const nextHouseNum = pad3(parseInt(cleanHouse, 10) + 1);
     const nextHhNum = '001';
 
-    setBuildingNo(nextBuildingNum);
-    setCensusHouseNo(nextHouseNum);
-    setHouseholdNo(nextHhNum);
+    try {
+      // ATOMIC TRANSACTION: Household + all members + settings + draft cleanup together
+      await db.transaction('rw', db.households, db.members, db.settings, db.drafts, async () => {
+        await db.households.put(sanitizeForPostgres(householdRecord));
 
-    await db.settings.update('active_settings', {
-      last_building_no: nextBuildingNum,
-      last_census_house_no: nextHouseNum,
-      last_household_no: nextHhNum
-    });
+        if (currentLocalId) {
+          await db.members.where('household_local_id').equals(currentLocalId).delete();
+        }
 
-    setMembers([]);
-    setRemarks('');
-    setCurrentLocalId(null);
-    setEntryStep(1);
+        // Batch save all members at once (much faster than individual put() calls)
+        if (memberRecords.length > 0) {
+          await db.members.bulkPut(memberRecords);
+        }
 
-    setFeedbackMsg(`परिवार क्रमांक ${householdRecord.household_no} का संपूर्ण प्रपत्र (${members.length} सदस्य) सफलतापूर्वक सुरक्षित हुआ।`);
-    setTimeout(() => setFeedbackMsg(''), 5500);
+        await db.settings.update('active_settings', {
+          last_building_no: nextBuildingNum,
+          last_census_house_no: nextHouseNum,
+          last_household_no: nextHhNum
+        });
 
-    if (navigator.onLine) {
-      syncPendingData().catch((err) => console.warn('Sync notice:', err));
+        await db.drafts?.delete('active_entry_draft');
+      });
+
+      notifyDataUpdated();
+
+      // Auto-advance UI state (after successful transaction)
+      setBuildingNo(nextBuildingNum);
+      setCensusHouseNo(nextHouseNum);
+      setHouseholdNo(nextHhNum);
+
+      setMembers([]);
+      setRemarks('');
+      setCurrentLocalId(null);
+      setHasRestoredDraft(false);
+      setSharedDirty({ religion: false, socialCategory: false, casteName: false, motherTongue: false });
+      setEntryStep(1);
+
+      setFeedbackMsg(`✅ परिवार क्रमांक ${householdRecord.household_no} का संपूर्ण प्रपत्र (${memberRecords.length} सदस्य) सफलतापूर्वक सुरक्षित हुआ।`);
+      setTimeout(() => setFeedbackMsg(''), 5500);
+
+      if (navigator.onLine) {
+        syncPendingData().catch((err) => console.warn('Sync notice:', err));
+      }
+
+      if (onHouseholdSaved) onHouseholdSaved();
+    } catch (saveErr) {
+      console.error('परिवार सुरक्षित करने में त्रुटि:', saveErr);
+      setFormError(`डेटा सुरक्षित नहीं हो सका! कृपया पुनः प्रयास करें। (${saveErr.message || saveErr})`);
+    } finally {
+      setIsSaving(false);
     }
-
-    if (onHouseholdSaved) onHouseholdSaved();
   };
 
   const getRelLabel = (code) => {
@@ -495,6 +626,21 @@ export default function HouseholdEntry({
   return (
     <div className="p-3 sm:p-4 max-w-2xl mx-auto space-y-3.5 pb-28 text-sm">
       
+      {/* Restored Auto-Draft Notification Banner */}
+      {hasRestoredDraft && !currentLocalId && (
+        <div className="bg-sky-50 border border-sky-300 text-sky-950 p-3 sm:p-3.5 rounded-2xl flex items-center justify-between text-xs sm:text-sm font-bold shadow-xs">
+          <span>🔄 अधूरा परिवार प्रपत्र ({members.length} सदस्य) स्वतः पुनः लोड किया गया है।</span>
+          <button
+            type="button"
+            onClick={handleDiscardRestoredDraft}
+            className="flex items-center gap-1 text-red-700 hover:text-red-900 font-black underline ml-2 shrink-0"
+          >
+            <XCircle className="w-4 h-4" />
+            <span>नया खाली करें</span>
+          </button>
+        </div>
+      )}
+
       {/* Editing Notification Banner */}
       {currentLocalId && (
         <div className="bg-amber-50 border border-amber-300 text-amber-950 p-3 sm:p-3.5 rounded-2xl flex items-center justify-between text-xs sm:text-sm font-bold shadow-xs">
@@ -1137,7 +1283,10 @@ export default function HouseholdEntry({
                   <button
                     key={rel.code}
                     type="button"
-                    onClick={() => setHhReligion(rel.code)}
+                    onClick={() => {
+                      setHhReligion(rel.code);
+                      setSharedDirty((prev) => ({ ...prev, religion: true }));
+                    }}
                     className={`py-2 px-2 rounded-xl text-xs font-bold border transition-all ${
                       hhReligion === rel.code
                         ? 'bg-[#0B3B60] text-white border-[#072F5F] shadow-sm'
@@ -1164,7 +1313,10 @@ export default function HouseholdEntry({
                   <button
                     key={cat.code}
                     type="button"
-                    onClick={() => setHhSocialCategory(cat.code)}
+                    onClick={() => {
+                      setHhSocialCategory(cat.code);
+                      setSharedDirty((prev) => ({ ...prev, socialCategory: true }));
+                    }}
                     className={`py-2 px-2 rounded-xl text-xs font-bold border transition-all ${
                       hhSocialCategory === cat.code
                         ? 'bg-[#0B3B60] text-white border-[#072F5F] shadow-sm'
@@ -1179,7 +1331,10 @@ export default function HouseholdEntry({
               <input
                 type="text"
                 value={hhCasteName}
-                onChange={(e) => setHhCasteName(sanitizeText(e.target.value))}
+                onChange={(e) => {
+                  setHhCasteName(sanitizeText(e.target.value));
+                  setSharedDirty((prev) => ({ ...prev, casteName: true }));
+                }}
                 placeholder="जाति का नाम दर्ज करें (उदा. ब्राह्मण, जाट, यादव, आदि)"
                 className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm font-bold bg-white"
               />
@@ -1193,7 +1348,10 @@ export default function HouseholdEntry({
               <input
                 type="text"
                 value={hhMotherTongue}
-                onChange={(e) => setHhMotherTongue(sanitizeText(e.target.value))}
+                onChange={(e) => {
+                  setHhMotherTongue(sanitizeText(e.target.value));
+                  setSharedDirty((prev) => ({ ...prev, motherTongue: true }));
+                }}
                 placeholder="हिन्दी"
                 className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm font-bold bg-white"
               />
@@ -1254,11 +1412,12 @@ export default function HouseholdEntry({
 
               <button
                 type="button"
+                disabled={isSaving}
                 onClick={handleSaveHousehold}
-                className="flex-1 py-3 bg-emerald-700 hover:bg-emerald-800 active:scale-98 text-white font-black text-sm sm:text-base rounded-xl shadow-md flex items-center justify-center gap-2 transition-all min-h-[48px]"
+                className="flex-1 py-3 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 active:scale-98 text-white font-black text-sm sm:text-base rounded-xl shadow-md flex items-center justify-center gap-2 transition-all min-h-[48px]"
               >
                 <Save className="w-5 h-5 text-amber-300" />
-                <span>संपूर्ण परिवार प्रपत्र सुरक्षित करें</span>
+                <span>{isSaving ? 'सुरक्षित हो रहा है...' : 'संपूर्ण परिवार प्रपत्र सुरक्षित करें'}</span>
               </button>
             </div>
           </div>

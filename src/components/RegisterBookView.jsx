@@ -740,12 +740,12 @@ function HouseholdProformaSheet({
 
                     {/* Q.38 EPIC */}
                     <td className="border-r border-slate-700 p-1">
-                      <SingleBox value={m.q38_voter_id_epic ? '1' : '2'} />
+                      <SingleBox value={m.q38_voter_id_epic && m.q38_voter_id_epic !== 'नहीं' ? '1' : '2'} />
                     </td>
 
                     {/* Q.39 Passport */}
                     <td className="border-r border-slate-700 p-1">
-                      <SingleBox value={m.q39_passport_number ? '1' : '2'} />
+                      <SingleBox value={m.q39_passport_number && m.q39_passport_number !== 'नहीं' ? '1' : '2'} />
                     </td>
 
                     {/* Q.40 DL */}
@@ -899,6 +899,8 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
     };
 
     load();
+    window.addEventListener('census_data_updated', load);
+    return () => window.removeEventListener('census_data_updated', load);
   }, [settings]);
 
   // Filter households with bilingual search (searches Hindi and English seamlessly)

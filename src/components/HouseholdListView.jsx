@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { 
   Search, 
   Users, 
@@ -36,18 +36,19 @@ export default function HouseholdListView({ activeSection, onNewEntry, onEditHou
   const [selectedProformaHh, setSelectedProformaHh] = useState(null);
   const [selectedProformaMembers, setSelectedProformaMembers] = useState([]);
 
-  // Load all households, members, and dynamic sections from IndexedDB
+  // Load all households, members, and dynamic sections from IndexedDB in parallel
   const loadData = useCallback(async () => {
     try {
-      const hhs = await db.households.toArray();
+      const [hhs, memList, settings] = await Promise.all([
+        db.households.toArray(),
+        db.members.toArray(),
+        db.settings.get('active_settings')
+      ]);
       // Sort newest first
       hhs.sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
       setAllHouseholds(hhs);
-
-      const memList = await db.members.toArray();
       setMembers(memList);
 
-      const settings = await db.settings.get('active_settings');
       let baseSections = settings && settings.sections && settings.sections.length > 0
         ? [...settings.sections]
         : [
@@ -74,9 +75,11 @@ export default function HouseholdListView({ activeSection, onNewEntry, onEditHou
     loadData();
     window.addEventListener('focus', loadData);
     window.addEventListener('census_settings_updated', loadData);
+    window.addEventListener('census_data_updated', loadData);
     return () => {
       window.removeEventListener('focus', loadData);
       window.removeEventListener('census_settings_updated', loadData);
+      window.removeEventListener('census_data_updated', loadData);
     };
   }, [loadData]);
 
@@ -86,19 +89,6 @@ export default function HouseholdListView({ activeSection, onNewEntry, onEditHou
       setSectionFilter(activeSection);
     }
   }, [activeSection]);
-
-  // One-time startup auto-pull if local DB is empty
-  useEffect(() => {
-    if (navigator.onLine && allHouseholds.length === 0) {
-      syncPendingData()
-        .then((res) => {
-          if (res.success && (res.downloadedHhCount > 0 || res.totalRemoteHhs > 0)) {
-            loadData();
-          }
-        })
-        .catch((e) => console.warn('Auto-pull notice:', e));
-    }
-  }, []);
 
   const handleManualSync = async () => {
     if (isPulling) return;
@@ -134,15 +124,33 @@ export default function HouseholdListView({ activeSection, onNewEntry, onEditHou
     }
   };
 
+  // Pre-group and sort members by household_local_id in O(M) instead of O(H * M) per render
+  const membersByHh = useMemo(() => {
+    const map = new Map();
+    for (const m of members) {
+      const hhId = m.household_local_id;
+      if (!hhId) continue;
+      let list = map.get(hhId);
+      if (!list) {
+        list = [];
+        map.set(hhId, list);
+      }
+      list.push(m);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => Number(a.serial_no || 0) - Number(b.serial_no || 0));
+    }
+    return map;
+  }, [members]);
+
   const handleOpenProforma = (hh) => {
-    const hhMems = members.filter((m) => m.household_local_id === hh.local_id);
-    hhMems.sort((a, b) => Number(a.serial_no || 0) - Number(b.serial_no || 0));
+    const hhMems = membersByHh.get(hh.local_id) || [];
     setSelectedProformaHh(hh);
     setSelectedProformaMembers(hhMems);
   };
 
   // Safe section matching (handles '1', 1, 'सेक्शन 1', custom names like 'यादव टोला')
-  const matchesSection = (h, filter) => {
+  const matchesSection = useCallback((h, filter) => {
     if (!filter || filter === 'all') return true;
     const sec = String(h.village_section || '').trim();
     const target = String(filter).trim();
@@ -150,27 +158,35 @@ export default function HouseholdListView({ activeSection, onNewEntry, onEditHou
     const secObj = sectionsList.find((s) => s.id === target || s.name === target);
     if (secObj && (sec === secObj.id || sec === secObj.name)) return true;
     return false;
-  };
+  }, [sectionsList]);
 
   // Status counts across currently selected section
-  const sectionHouseholds = allHouseholds.filter((h) => matchesSection(h, sectionFilter));
-  const completedCount = sectionHouseholds.filter((h) => h.status === 'completed' || !h.status).length;
-  const draftCount = sectionHouseholds.filter((h) => h.status === 'draft').length;
+  const { sectionHouseholds, completedCount, draftCount, filteredHouseholds } = useMemo(() => {
+    const secHhs = allHouseholds.filter((h) => matchesSection(h, sectionFilter));
+    const comp = secHhs.filter((h) => h.status === 'completed' || !h.status).length;
+    const drft = secHhs.filter((h) => h.status === 'draft').length;
+    const q = searchQuery.toLowerCase().trim();
 
-  const filteredHouseholds = allHouseholds.filter((h) => {
-    if (!matchesSection(h, sectionFilter)) return false;
-    if (statusFilter === 'completed' && h.status !== 'completed' && h.status) return false;
-    if (statusFilter === 'draft' && h.status !== 'draft') return false;
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    return (
-      (h.head_name && h.head_name.toLowerCase().includes(q)) ||
-      (h.household_no && String(h.household_no).includes(q)) ||
-      (h.census_house_no && String(h.census_house_no).includes(q)) ||
-      (h.building_no && String(h.building_no).includes(q)) ||
-      (h.remarks && h.remarks.toLowerCase().includes(q))
-    );
-  });
+    const filtered = secHhs.filter((h) => {
+      if (statusFilter === 'completed' && h.status !== 'completed' && h.status) return false;
+      if (statusFilter === 'draft' && h.status !== 'draft') return false;
+      if (!q) return true;
+      return (
+        (h.head_name && h.head_name.toLowerCase().includes(q)) ||
+        (h.household_no && String(h.household_no).includes(q)) ||
+        (h.census_house_no && String(h.census_house_no).includes(q)) ||
+        (h.building_no && String(h.building_no).includes(q)) ||
+        (h.remarks && h.remarks.toLowerCase().includes(q))
+      );
+    });
+
+    return {
+      sectionHouseholds: secHhs,
+      completedCount: comp,
+      draftCount: drft,
+      filteredHouseholds: filtered
+    };
+  }, [allHouseholds, matchesSection, sectionFilter, statusFilter, searchQuery]);
 
   // Calculate count per section for badges
   const getSectionCount = (secId) => {
@@ -388,7 +404,7 @@ export default function HouseholdListView({ activeSection, onNewEntry, onEditHou
         <div className="space-y-3">
           {filteredHouseholds.map((h) => {
             const isExpanded = expandedHhId === h.local_id;
-            const hhMembers = members.filter((m) => m.household_local_id === h.local_id);
+            const hhMembers = membersByHh.get(h.local_id) || [];
             const isDraft = h.status === 'draft';
             const isCompleted = h.status === 'completed' || !h.status;
             const isSelfEnumerated = h.status === 'self_enumerated';

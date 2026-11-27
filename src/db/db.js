@@ -8,6 +8,41 @@ db.version(1).stores({
   members: 'local_id, household_local_id, serial_no, sync_status, created_at'
 });
 
+// Version 2: Add compound index for fast sorted member lookups, updated_at index, and auto-draft recovery store
+db.version(2).stores({
+  settings: 'id',
+  households: 'local_id, village_section, building_no, census_house_no, household_no, sync_status, status, created_at, updated_at',
+  members: 'local_id, household_local_id, [household_local_id+serial_no], serial_no, sync_status, created_at, updated_at',
+  drafts: 'id'
+});
+
+/**
+ * Notify UI listeners (Header pending count, HouseholdListView, RegisterBookView)
+ * immediately whenever local IndexedDB records change.
+ */
+export const notifyDataUpdated = () => {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('census_data_updated'));
+  }
+};
+
+/**
+ * Request persistent storage permission from the browser so mobile OS
+ * will not evict IndexedDB survey records under storage pressure.
+ */
+export const requestPersistentStorage = async () => {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage && navigator.storage.persist) {
+      const alreadyPersisted = await navigator.storage.persisted();
+      if (!alreadyPersisted) {
+        await navigator.storage.persist();
+      }
+    }
+  } catch (err) {
+    console.warn('Persistent storage notice:', err);
+  }
+};
+
 // Default initial settings configured for Mathura, UP with customizable dynamic sections
 export const initDefaultSettings = async () => {
   const current = await db.settings.get('active_settings');

@@ -98,12 +98,14 @@ export default function Header({
     };
   }, []);
 
-  // Update pending sync count gently (every 6 seconds to prevent mobile CPU lag)
+  // Update pending sync count immediately on data changes + gentle 20s fallback
   useEffect(() => {
     const updatePendingCount = async () => {
       try {
-        const pendingHh = await db.households.where('sync_status').equals('pending').count();
-        const pendingMem = await db.members.where('sync_status').equals('pending').count();
+        const [pendingHh, pendingMem] = await Promise.all([
+          db.households.where('sync_status').equals('pending').count(),
+          db.members.where('sync_status').equals('pending').count()
+        ]);
         setPendingCount(pendingHh + pendingMem);
       } catch (err) {
         console.warn('Pending count error:', err);
@@ -111,8 +113,12 @@ export default function Header({
     };
 
     updatePendingCount();
-    const interval = setInterval(updatePendingCount, 6000);
-    return () => clearInterval(interval);
+    window.addEventListener('census_data_updated', updatePendingCount);
+    const interval = setInterval(updatePendingCount, 20000);
+    return () => {
+      window.removeEventListener('census_data_updated', updatePendingCount);
+      clearInterval(interval);
+    };
   }, []);
 
   const handleSync = async () => {
