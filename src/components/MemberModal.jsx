@@ -367,6 +367,19 @@ export default function MemberModal({
     }
   }, [isOpen, serialNo, existingMember, headMember, householdMembers]);
 
+  const potentialFathers = useMemo(
+    () => (isOpen ? getPotentialFathers(formData, householdMembers) : []),
+    [isOpen, formData.serial_no, formData.q2_relationship, formData.q4b_age, householdMembers]
+  );
+  const potentialMothers = useMemo(
+    () => (isOpen ? getPotentialMothers(formData, householdMembers) : []),
+    [isOpen, formData.serial_no, formData.q2_relationship, formData.q4b_age, householdMembers]
+  );
+  const potentialSpouses = useMemo(
+    () => (isOpen ? householdMembers.filter(m => m.serial_no !== formData.serial_no) : []),
+    [isOpen, householdMembers, formData.serial_no]
+  );
+
   if (!isOpen) return null;
 
   const age = Number(formData.q4b_age) || 0;
@@ -569,19 +582,6 @@ export default function MemberModal({
   const isOtherWorker = isWorker && economicActivity >= 4; // केवल अन्य कर्मी (कोड 4-8) के लिए प्र. 25 सक्रिय
 
   const isClass11Plus = Number(formData.q17a_highest_education) >= 11;
-
-  const potentialFathers = useMemo(
-    () => getPotentialFathers(formData, householdMembers),
-    [formData.serial_no, formData.q2_relationship, formData.q4b_age, householdMembers]
-  );
-  const potentialMothers = useMemo(
-    () => getPotentialMothers(formData, householdMembers),
-    [formData.serial_no, formData.q2_relationship, formData.q4b_age, householdMembers]
-  );
-  const potentialSpouses = useMemo(
-    () => householdMembers.filter(m => m.serial_no !== formData.serial_no),
-    [householdMembers, formData.serial_no]
-  );
   const birthYear = getBirthYear(formData);
 
   const handleMarriageYearChange = (val) => {

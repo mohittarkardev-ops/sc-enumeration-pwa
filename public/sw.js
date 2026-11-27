@@ -9,10 +9,12 @@ self.addEventListener('activate', (e) => {
 });
 
 self.addEventListener('fetch', (e) => {
+  if (e.request.method !== 'GET' || !e.request.url.startsWith('http')) return;
   // Let network handle or fallback to cache for offline
   e.respondWith(
-    fetch(e.request).catch(() => {
-      return caches.match(e.request);
+    fetch(e.request).catch(async () => {
+      const cached = await caches.match(e.request);
+      return cached || Response.error();
     })
   );
 });
