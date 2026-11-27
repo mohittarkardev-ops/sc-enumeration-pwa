@@ -55,6 +55,7 @@ import {
 } from '../constants/indiaLocations';
 import { getPotentialFathers, getPotentialMothers, getMemberBirthYear, getMemberMarriageYear } from '../utils/familyTreeResolver';
 import { isEnglishText, transliterateEnglishToHindi } from '../utils/hindiTransliteration';
+import SearchableSelect from './SearchableSelect';
 
 
 export default function MemberModal({
@@ -1194,21 +1195,14 @@ export default function MemberModal({
                 <label className="block text-xs sm:text-sm font-bold text-slate-900">
                   प्र. 2 परिवार के मुखिया से सम्बन्ध (कोड 01-32) <span className="text-red-600 font-bold">*</span>
                 </label>
-                <div className="relative">
-                  <select
-                    value={formData.q2_relationship}
-                    onChange={(e) => handleRelationshipChange(e.target.value)}
-                    disabled={formData.serial_no === 1}
-                    className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl font-bold text-slate-800 bg-white appearance-none pr-8 text-sm sm:text-base focus:ring-2 focus:ring-[#0B3B60]/20 focus:border-[#0B3B60]"
-                  >
-                    {RELATIONSHIP_CODES.map((r) => (
-                      <option key={r.code} value={r.code}>
-                        {r.label}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown className="w-4 h-4 text-slate-400 absolute right-3 top-3.5 pointer-events-none" />
-                </div>
+                <SearchableSelect
+                  options={RELATIONSHIP_CODES.map((r) => ({ value: r.code, label: r.label }))}
+                  value={formData.q2_relationship}
+                  onChange={(val) => handleRelationshipChange(val)}
+                  disabled={formData.serial_no === 1}
+                  placeholder="-- सम्बन्ध चुनें --"
+                  searchPlaceholder="सम्बन्ध खोजें (जैसे 02, Wife, Son, पत्नी)..."
+                />
                 {errors.q2_relationship && (
                   <p className="text-xs sm:text-sm font-semibold text-red-600 flex items-center gap-1 mt-1">
                     <AlertCircle className="w-4 h-4 shrink-0" />
@@ -1598,27 +1592,22 @@ export default function MemberModal({
                     : (isKnownNat ? curNat : 'कोई अन्य देश (कृपया निर्दिष्ट करें)');
                   return (
                     <>
-                      <div className="relative">
-                        <select
-                          value={selectVal}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            if (val === 'कोई अन्य देश (कृपया निर्दिष्ट करें)') {
-                              setFormData({ ...formData, q8_nationality: '' });
-                            } else {
-                              setFormData({ ...formData, q8_nationality: val });
-                            }
-                          }}
-                          className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl font-bold text-slate-800 bg-white appearance-none pr-8 text-sm sm:text-base focus:ring-2 focus:ring-[#0B3B60]/20 focus:border-[#0B3B60]"
-                        >
-                          {NATIONALITY_CODES.map((nat) => (
-                            <option key={nat} value={nat}>
-                              {nat === 'भारत' ? 'भारतीय (भारत)' : nat}
-                            </option>
-                          ))}
-                        </select>
-                        <ChevronDown className="w-4 h-4 text-slate-400 absolute right-3 top-3.5 pointer-events-none" />
-                      </div>
+                      <SearchableSelect
+                        options={NATIONALITY_CODES.map((nat) => ({
+                          value: nat,
+                          label: nat === 'भारत' ? 'भारतीय (भारत)' : nat
+                        }))}
+                        value={selectVal}
+                        onChange={(val) => {
+                          if (val === 'कोई अन्य देश (कृपया निर्दिष्ट करें)') {
+                            setFormData({ ...formData, q8_nationality: '' });
+                          } else {
+                            setFormData({ ...formData, q8_nationality: val });
+                          }
+                        }}
+                        placeholder="-- राष्ट्रीयता चुनें --"
+                        searchPlaceholder="देश खोजें (जैसे भारत, India, Nepal)..."
+                      />
                       {selectVal === 'कोई अन्य देश (कृपया निर्दिष्ट करें)' && (
                         <input
                           type="text"
@@ -2013,10 +2002,10 @@ export default function MemberModal({
                         {/* 1. राज्य Dropdown */}
                         <div>
                           <label className="block text-[11px] font-bold text-slate-600 mb-0.5">१. राज्य (State)</label>
-                          <select
+                          <SearchableSelect
+                            options={INDIAN_STATES}
                             value={formData.q11_father_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)'}
-                            onChange={(e) => {
-                              const newState = e.target.value;
+                            onChange={(newState) => {
                               const districts = getDistrictsForState(newState);
                               const newDistrict = districts[0] || '';
                               setFormData((prev) => ({
@@ -2026,33 +2015,27 @@ export default function MemberModal({
                                 q11_father_birthplace: formatBirthplace(newState, newDistrict, prev.q11_father_birth_village)
                               }));
                             }}
-                            className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-semibold bg-white"
-                          >
-                            {INDIAN_STATES.map((st) => (
-                              <option key={st} value={st}>{st}</option>
-                            ))}
-                          </select>
+                            placeholder="-- राज्य चुनें --"
+                            searchPlaceholder="राज्य खोजें (UP, Rajasthan...)..."
+                          />
                         </div>
 
                         {/* 2. जिला Dropdown (Conditioned on State!) */}
                         <div>
                           <label className="block text-[11px] font-bold text-slate-600 mb-0.5">२. जिला (District)</label>
-                          <select
+                          <SearchableSelect
+                            options={getDistrictsForState(formData.q11_father_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)')}
                             value={formData.q11_father_birth_district || 'मथुरा (Mathura)'}
-                            onChange={(e) => {
-                              const newDistrict = e.target.value;
+                            onChange={(newDistrict) => {
                               setFormData((prev) => ({
                                 ...prev,
                                 q11_father_birth_district: newDistrict,
                                 q11_father_birthplace: formatBirthplace(prev.q11_father_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)', newDistrict, prev.q11_father_birth_village)
                               }));
                             }}
-                            className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-semibold bg-white"
-                          >
-                            {getDistrictsForState(formData.q11_father_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)').map((d) => (
-                              <option key={d} value={d}>{d}</option>
-                            ))}
-                          </select>
+                            placeholder="-- जिला चुनें --"
+                            searchPlaceholder="जिला खोजें (Mathura, Alwar...)..."
+                          />
                         </div>
                       </div>
 
@@ -2310,10 +2293,10 @@ export default function MemberModal({
                         {/* 1. राज्य Dropdown */}
                         <div>
                           <label className="block text-[11px] font-bold text-slate-600 mb-0.5">१. राज्य (State)</label>
-                          <select
+                          <SearchableSelect
+                            options={INDIAN_STATES}
                             value={formData.q12_mother_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)'}
-                            onChange={(e) => {
-                              const newState = e.target.value;
+                            onChange={(newState) => {
                               const districts = getDistrictsForState(newState);
                               const newDistrict = districts[0] || '';
                               setFormData((prev) => ({
@@ -2323,33 +2306,27 @@ export default function MemberModal({
                                 q12_mother_birthplace: formatBirthplace(newState, newDistrict, prev.q12_mother_birth_village)
                               }));
                             }}
-                            className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-semibold bg-white"
-                          >
-                            {INDIAN_STATES.map((st) => (
-                              <option key={st} value={st}>{st}</option>
-                            ))}
-                          </select>
+                            placeholder="-- राज्य चुनें --"
+                            searchPlaceholder="राज्य खोजें (UP, Rajasthan...)..."
+                          />
                         </div>
 
                         {/* 2. जिला Dropdown (Conditioned on State!) */}
                         <div>
                           <label className="block text-[11px] font-bold text-slate-600 mb-0.5">२. जिला (District)</label>
-                          <select
+                          <SearchableSelect
+                            options={getDistrictsForState(formData.q12_mother_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)')}
                             value={formData.q12_mother_birth_district || 'मथुरा (Mathura)'}
-                            onChange={(e) => {
-                              const newDistrict = e.target.value;
+                            onChange={(newDistrict) => {
                               setFormData((prev) => ({
                                 ...prev,
                                 q12_mother_birth_district: newDistrict,
                                 q12_mother_birthplace: formatBirthplace(prev.q12_mother_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)', newDistrict, prev.q12_mother_birth_village)
                               }));
                             }}
-                            className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-semibold bg-white"
-                          >
-                            {getDistrictsForState(formData.q12_mother_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)').map((d) => (
-                              <option key={d} value={d}>{d}</option>
-                            ))}
-                          </select>
+                            placeholder="-- जिला चुनें --"
+                            searchPlaceholder="जिला खोजें (Mathura, Alwar...)..."
+                          />
                         </div>
                       </div>
 
@@ -3358,28 +3335,22 @@ export default function MemberModal({
                         <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
                           1. राज्य (State)
                         </label>
-                        <div className="relative">
-                          <select
-                            value={formData.q26_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)'}
-                            onChange={(e) => {
-                              const newState = e.target.value;
-                              const availableDistricts = getDistrictsForState(newState);
-                              const newDistrict = availableDistricts[0] || '';
-                              setFormData({
-                                ...formData,
-                                q26_birth_state: newState,
-                                q26_birth_district: newDistrict,
-                                q26_birth_place_details: formatBirthplace(newState, newDistrict, formData.q26_birth_village)
-                              });
-                            }}
-                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold bg-white text-slate-800"
-                          >
-                            {INDIAN_STATES.map((st) => (
-                              <option key={st} value={st}>{st}</option>
-                            ))}
-                          </select>
-                          <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2 top-2 pointer-events-none" />
-                        </div>
+                        <SearchableSelect
+                          options={INDIAN_STATES}
+                          value={formData.q26_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)'}
+                          onChange={(newState) => {
+                            const availableDistricts = getDistrictsForState(newState);
+                            const newDistrict = availableDistricts[0] || '';
+                            setFormData({
+                              ...formData,
+                              q26_birth_state: newState,
+                              q26_birth_district: newDistrict,
+                              q26_birth_place_details: formatBirthplace(newState, newDistrict, formData.q26_birth_village)
+                            });
+                          }}
+                          placeholder="-- राज्य चुनें --"
+                          searchPlaceholder="राज्य खोजें (UP, Rajasthan...)..."
+                        />
                       </div>
 
                       {/* जिला (राज्य के अनुसार फ़िल्टर) */}
@@ -3387,25 +3358,19 @@ export default function MemberModal({
                         <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
                           2. जिला (District - राज्य आधारित)
                         </label>
-                        <div className="relative">
-                          <select
-                            value={formData.q26_birth_district || ''}
-                            onChange={(e) => {
-                              const newDistrict = e.target.value;
-                              setFormData({
-                                ...formData,
-                                q26_birth_district: newDistrict,
-                                q26_birth_place_details: formatBirthplace(formData.q26_birth_state, newDistrict, formData.q26_birth_village)
-                              });
-                            }}
-                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold bg-white text-slate-800"
-                          >
-                            {getDistrictsForState(formData.q26_birth_state).map((dist) => (
-                              <option key={dist} value={dist}>{dist}</option>
-                            ))}
-                          </select>
-                          <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2 top-2 pointer-events-none" />
-                        </div>
+                        <SearchableSelect
+                          options={getDistrictsForState(formData.q26_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)')}
+                          value={formData.q26_birth_district || ''}
+                          onChange={(newDistrict) => {
+                            setFormData({
+                              ...formData,
+                              q26_birth_district: newDistrict,
+                              q26_birth_place_details: formatBirthplace(formData.q26_birth_state, newDistrict, formData.q26_birth_village)
+                            });
+                          }}
+                          placeholder="-- जिला चुनें --"
+                          searchPlaceholder="जिला खोजें (Mathura, Alwar...)..."
+                        />
                       </div>
                     </div>
 
@@ -3599,28 +3564,22 @@ export default function MemberModal({
                         <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
                           1. पूर्व निवास राज्य
                         </label>
-                        <div className="relative">
-                          <select
-                            value={formData.q27_last_residence_state || 'उत्तर प्रदेश (Uttar Pradesh)'}
-                            onChange={(e) => {
-                              const newState = e.target.value;
-                              const availableDistricts = getDistrictsForState(newState);
-                              const newDistrict = availableDistricts[0] || '';
-                              setFormData({
-                                ...formData,
-                                q27_last_residence_state: newState,
-                                q27_last_residence_district: newDistrict,
-                                q27_last_residence_details: formatBirthplace(newState, newDistrict, formData.q27_last_residence_village)
-                              });
-                            }}
-                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold bg-white text-slate-800"
-                          >
-                            {INDIAN_STATES.map((st) => (
-                              <option key={st} value={st}>{st}</option>
-                            ))}
-                          </select>
-                          <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2 top-2 pointer-events-none" />
-                        </div>
+                        <SearchableSelect
+                          options={INDIAN_STATES}
+                          value={formData.q27_last_residence_state || 'उत्तर प्रदेश (Uttar Pradesh)'}
+                          onChange={(newState) => {
+                            const availableDistricts = getDistrictsForState(newState);
+                            const newDistrict = availableDistricts[0] || '';
+                            setFormData({
+                              ...formData,
+                              q27_last_residence_state: newState,
+                              q27_last_residence_district: newDistrict,
+                              q27_last_residence_details: formatBirthplace(newState, newDistrict, formData.q27_last_residence_village)
+                            });
+                          }}
+                          placeholder="-- राज्य चुनें --"
+                          searchPlaceholder="राज्य खोजें (UP, Rajasthan...)..."
+                        />
                       </div>
 
                       {/* पूर्व निवास जिला */}
@@ -3628,25 +3587,19 @@ export default function MemberModal({
                         <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
                           2. पूर्व निवास जिला (राज्य आधारित)
                         </label>
-                        <div className="relative">
-                          <select
-                            value={formData.q27_last_residence_district || ''}
-                            onChange={(e) => {
-                              const newDistrict = e.target.value;
-                              setFormData({
-                                ...formData,
-                                q27_last_residence_district: newDistrict,
-                                q27_last_residence_details: formatBirthplace(formData.q27_last_residence_state, newDistrict, formData.q27_last_residence_village)
-                              });
-                            }}
-                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold bg-white text-slate-800"
-                          >
-                            {getDistrictsForState(formData.q27_last_residence_state).map((dist) => (
-                              <option key={dist} value={dist}>{dist}</option>
-                            ))}
-                          </select>
-                          <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2 top-2 pointer-events-none" />
-                        </div>
+                        <SearchableSelect
+                          options={getDistrictsForState(formData.q27_last_residence_state || 'उत्तर प्रदेश (Uttar Pradesh)')}
+                          value={formData.q27_last_residence_district || ''}
+                          onChange={(newDistrict) => {
+                            setFormData({
+                              ...formData,
+                              q27_last_residence_district: newDistrict,
+                              q27_last_residence_details: formatBirthplace(formData.q27_last_residence_state, newDistrict, formData.q27_last_residence_village)
+                            });
+                          }}
+                          placeholder="-- जिला चुनें --"
+                          searchPlaceholder="जिला खोजें (Mathura, Alwar...)..."
+                        />
                       </div>
                     </div>
 

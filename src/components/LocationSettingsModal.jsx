@@ -17,7 +17,8 @@ import {
 } from 'lucide-react';
 import { db } from '../db/db';
 import { getSupabaseConfig, setSupabaseConfig, checkDatabaseConnection, syncPendingData } from '../db/supabase';
-import { INDIAN_STATES, UP_DISTRICTS, MATHURA_BLOCKS } from '../constants/indiaLocations';
+import { INDIAN_STATES, MATHURA_BLOCKS, getDistrictsForState } from '../constants/indiaLocations';
+import SearchableSelect from './SearchableSelect';
 import { sanitizeText, sanitizeAlphanumeric } from '../utils/validation';
 
 export default function LocationSettingsModal({ isOpen, onClose, onSettingsUpdated }) {
@@ -78,8 +79,18 @@ export default function LocationSettingsModal({ isOpen, onClose, onSettingsUpdat
     setFormData((prev) => ({ ...prev, [name]: value }));
   };
 
-  const handleDistrictSelect = (e) => {
-    const val = e.target.value;
+  const handleStateSelect = (newState) => {
+    const districts = getDistrictsForState(newState);
+    const defaultDistrict = districts[0] || '';
+    setCustomDistrict(false);
+    setFormData((prev) => ({
+      ...prev,
+      state_name: newState,
+      district_name: defaultDistrict
+    }));
+  };
+
+  const handleDistrictSelect = (val) => {
     if (val === 'अन्य जिला') {
       setCustomDistrict(true);
       setFormData((prev) => ({ ...prev, district_name: '' }));
@@ -274,21 +285,13 @@ export default function LocationSettingsModal({ isOpen, onClose, onSettingsUpdat
               <label className="block text-xs sm:text-sm font-bold text-slate-800 mb-1">
                 राज्य / संघ राज्य क्षेत्र (State / UT) <span className="text-red-600">*</span>
               </label>
-              <div className="relative">
-                <select
-                  name="state_name"
-                  value={formData.state_name}
-                  onChange={handleChange}
-                  className="w-full px-3 py-2.5 border border-slate-300 rounded-xl font-bold text-slate-900 bg-white appearance-none pr-8 text-sm focus:ring-2 focus:ring-[#0B3B60]/20 focus:border-[#0B3B60]"
-                >
-                  {INDIAN_STATES.map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="w-4 h-4 text-slate-400 absolute right-3 top-3.5 pointer-events-none" />
-              </div>
+              <SearchableSelect
+                options={INDIAN_STATES}
+                value={formData.state_name}
+                onChange={handleStateSelect}
+                placeholder="-- राज्य चुनें --"
+                searchPlaceholder="राज्य खोजें (UP, Rajasthan...)..."
+              />
             </div>
 
             {/* District */}
@@ -296,21 +299,16 @@ export default function LocationSettingsModal({ isOpen, onClose, onSettingsUpdat
               <label className="block text-xs sm:text-sm font-bold text-slate-800 mb-1">
                 जिला (District) <span className="text-red-600">*</span>
               </label>
-              <div className="relative">
-                <select
-                  value={customDistrict ? 'अन्य जिला' : formData.district_name}
-                  onChange={handleDistrictSelect}
-                  className="w-full px-3 py-2.5 border border-slate-300 rounded-xl font-bold text-slate-900 bg-white appearance-none pr-8 text-sm focus:ring-2 focus:ring-[#0B3B60]/20 focus:border-[#0B3B60]"
-                >
-                  {UP_DISTRICTS.map((dist) => (
-                    <option key={dist} value={dist}>
-                      {dist}
-                    </option>
-                  ))}
-                  <option value="अन्य जिला">अन्य जिला (मैन्युअल लिखें)</option>
-                </select>
-                <ChevronDown className="w-4 h-4 text-slate-400 absolute right-3 top-3.5 pointer-events-none" />
-              </div>
+              <SearchableSelect
+                options={[
+                  ...getDistrictsForState(formData.state_name).map((dist) => ({ value: dist, label: dist })),
+                  { value: 'अन्य जिला', label: 'अन्य जिला (मैन्युअल लिखें)' }
+                ]}
+                value={customDistrict ? 'अन्य जिला' : formData.district_name}
+                onChange={handleDistrictSelect}
+                placeholder="-- जिला चुनें --"
+                searchPlaceholder="जिला खोजें (Mathura, Alwar...)..."
+              />
 
               {customDistrict && (
                 <input
