@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { db, notifyDataUpdated } from './db';
+import { rehydrateGranularBirthplaces } from '../constants/indiaLocations';
 
 const SUPABASE_URL_KEY = 'CENSUS_SUPABASE_URL';
 const SUPABASE_ANON_KEY = 'CENSUS_SUPABASE_ANON_KEY';
@@ -254,14 +255,27 @@ export const sanitizeAllLocalDexieRecords = async () => {
     const members = await db.members.toArray();
     const dirtyMembers = [];
     for (const m of members) {
-      const cleaned = sanitizeForPostgres(m);
-      if (JSON.stringify(cleaned) !== JSON.stringify(m)) {
+      let cleaned = sanitizeForPostgres(m);
+      const beforeRehydrate = JSON.stringify(cleaned);
+      cleaned = rehydrateGranularBirthplaces(cleaned);
+
+      if (Array.isArray(cleaned.q14b_other_languages) && cleaned.q14b_other_languages.length > 0) {
+        if (!cleaned.q14b_other_lang1) cleaned.q14b_other_lang1 = cleaned.q14b_other_languages[0] || '';
+        if (!cleaned.q14c_other_lang2) cleaned.q14c_other_lang2 = cleaned.q14b_other_languages[1] || '';
+      }
+
+      const rehydratedChanged = JSON.stringify(cleaned) !== beforeRehydrate;
+      if (rehydratedChanged && cleaned.sync_status === 'synced') {
+        cleaned = { ...cleaned, sync_status: 'pending' };
+      }
+
+      if (rehydratedChanged || JSON.stringify(cleaned) !== JSON.stringify(m)) {
         dirtyMembers.push(cleaned);
       }
     }
     if (dirtyMembers.length > 0) {
       await db.members.bulkPut(dirtyMembers);
-      console.log(`Sanitized ${dirtyMembers.length} dirty member records.`);
+      console.log(`Sanitized/rehydrated ${dirtyMembers.length} member records.`);
     }
 
     const households = await db.households.toArray();
@@ -926,7 +940,7 @@ export const pullRemoteData = async (supabase) => {
 
     const existing = localMemMap.get(memLocalId);
     if (!existing || existing.sync_status === 'synced') {
-      const mergedMem = {
+      let mergedMem = {
         ...rm,
         local_id: memLocalId,
         household_local_id: parentLocalId,
@@ -943,13 +957,19 @@ export const pullRemoteData = async (supabase) => {
         }
       }
 
+      // Recover parent birth & migration village/district/state from combined strings if granular columns were null remotely
+      mergedMem = rehydrateGranularBirthplaces(mergedMem);
+
       // Rehydrate q14b_other_lang1 / q14c_other_lang2 from remote array so MemberModal edits never appear blank
       if (Array.isArray(mergedMem.q14b_other_languages) && mergedMem.q14b_other_languages.length > 0) {
         if (!mergedMem.q14b_other_lang1) mergedMem.q14b_other_lang1 = mergedMem.q14b_other_languages[0] || '';
         if (!mergedMem.q14c_other_lang2) mergedMem.q14c_other_lang2 = mergedMem.q14b_other_languages[1] || '';
       }
 
-      if (!existing || existing.updated_at !== mergedMem.updated_at) {
+      const hasGranularDiff = existing && granularFieldsToPreserve.some(
+        (f) => (mergedMem[f] ?? '') !== (existing[f] ?? '')
+      );
+      if (!existing || existing.updated_at !== mergedMem.updated_at || hasGranularDiff) {
         memsToPut.push(mergedMem);
       }
       if (!existing) downloadedMemCount++;
@@ -1296,7 +1316,10 @@ let inFlightSyncPromise = null;
 let queuedResyncRequested = false;
 
 async function runSyncCycle(supabase) {
-  // 0. Auto-heal any dirty Unicode or null bytes stored in local Dexie database
+  // Reset missing-column cache per sync cycle so schema migrations take effect immediately without reload
+  knownMissingMemberCols.clear();
+
+  // 0. Auto-heal any dirty Unicode or null bytes and rehydrate granular fields in local Dexie database
   await sanitizeAllLocalDexieRecords();
 
   // 1. Smart bidirectional settings & sections sync (reconciles timestamps, prevents overwrite, merges sections)

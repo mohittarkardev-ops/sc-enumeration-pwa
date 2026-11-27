@@ -414,3 +414,98 @@ export function formatBirthplace(state, district, village) {
   if (state && state.trim()) parts.push(state.trim());
   return parts.join(', ');
 }
+
+const ALL_KNOWN_STATES = new Set(INDIAN_STATES);
+const ALL_KNOWN_DISTRICTS = new Set([
+  ...Object.values(STATE_DISTRICTS_MAP).flat(),
+  "मुख्यालय जिला / सदर (District HQ)",
+  "अन्य जिला (Other District)"
+]);
+
+/**
+ * संयुक्त जन्म स्थान स्ट्रिंग ("गाँव, जिला, राज्य") से राज्य, जिला व गाँव को वापस अलग करता है
+ */
+export function parseBirthplace(combined) {
+  if (!combined || typeof combined !== 'string') {
+    return { state: '', district: '', village: '' };
+  }
+  const parts = combined.split(',').map((p) => p.trim()).filter(Boolean);
+  if (parts.length === 0) {
+    return { state: '', district: '', village: '' };
+  }
+
+  let state = '';
+  let district = '';
+
+  const last = parts[parts.length - 1];
+  const matchedState = INDIAN_STATES.find((s) => s.toLowerCase() === last.toLowerCase());
+  if (matchedState || ALL_KNOWN_STATES.has(last)) {
+    state = matchedState || last;
+    parts.pop();
+  }
+
+  if (parts.length > 0) {
+    const nextLast = parts[parts.length - 1];
+    const stateDistricts = state ? getDistrictsForState(state) : [];
+    const matchedDistrict =
+      stateDistricts.find((d) => d.toLowerCase() === nextLast.toLowerCase()) ||
+      Array.from(ALL_KNOWN_DISTRICTS).find((d) => d.toLowerCase() === nextLast.toLowerCase());
+    if (matchedDistrict) {
+      district = matchedDistrict;
+      parts.pop();
+    }
+  }
+
+  const village = parts.join(', ').trim();
+  return { state, district, village };
+}
+
+const BIRTHPLACE_FIELD_GROUPS = [
+  {
+    combined: 'q11_father_birthplace',
+    state: 'q11_father_birth_state',
+    district: 'q11_father_birth_district',
+    village: 'q11_father_birth_village'
+  },
+  {
+    combined: 'q12_mother_birthplace',
+    state: 'q12_mother_birth_state',
+    district: 'q12_mother_birth_district',
+    village: 'q12_mother_birth_village'
+  },
+  {
+    combined: 'q26_birth_place_details',
+    state: 'q26_birth_state',
+    district: 'q26_birth_district',
+    village: 'q26_birth_village'
+  },
+  {
+    combined: 'q27_last_residence_details',
+    state: 'q27_last_residence_state',
+    district: 'q27_last_residence_district',
+    village: 'q27_last_residence_village'
+  }
+];
+
+/**
+ * किसी सदस्य के संयुक्त जन्मस्थान/प्रवास विवरण से लुप्त राज्य, जिला व गाँव को स्वतः पुनर्स्थापित करता है
+ */
+export function rehydrateGranularBirthplaces(member) {
+  if (!member || typeof member !== 'object') return member;
+  let updated = null;
+  for (const g of BIRTHPLACE_FIELD_GROUPS) {
+    const combinedVal = member[g.combined];
+    if (!combinedVal || typeof combinedVal !== 'string' || !combinedVal.trim()) continue;
+    const parsed = parseBirthplace(combinedVal);
+    const needsVillage = !member[g.village] && parsed.village;
+    const needsDistrict = !member[g.district] && parsed.district;
+    const needsState = !member[g.state] && parsed.state;
+    if (needsVillage || needsDistrict || needsState) {
+      if (!updated) updated = { ...member };
+      if (needsVillage) updated[g.village] = parsed.village;
+      if (needsDistrict) updated[g.district] = parsed.district;
+      if (needsState) updated[g.state] = parsed.state;
+    }
+  }
+  return updated || member;
+}

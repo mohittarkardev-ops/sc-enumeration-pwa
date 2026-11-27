@@ -6,8 +6,8 @@ import HouseholdEntry from './components/HouseholdEntry';
 import HouseholdListView from './components/HouseholdListView';
 import RegisterBookView from './components/RegisterBookView';
 import LocationSettingsModal from './components/LocationSettingsModal';
-import { db, initDefaultSettings, requestPersistentStorage } from './db/db';
-import { syncPendingData } from './db/supabase';
+import { db, initDefaultSettings, notifyDataUpdated, requestPersistentStorage } from './db/db';
+import { sanitizeAllLocalDexieRecords, syncPendingData } from './db/supabase';
 
 const parsePanjikaUrl = () => {
   if (typeof window === 'undefined') return { isPanjika: false, token: null };
@@ -108,6 +108,9 @@ export default function App() {
             });
           });
       } else {
+        sanitizeAllLocalDexieRecords()
+          .then(() => notifyDataUpdated())
+          .catch((err) => console.warn('Local recovery notice:', err));
         if (!s.ward_village_name) {
           setIsSettingsOpen(true);
         }

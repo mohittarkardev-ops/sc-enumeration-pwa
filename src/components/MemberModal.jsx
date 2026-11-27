@@ -48,6 +48,7 @@ import {
   INDIAN_STATES, 
   getDistrictsForState, 
   formatBirthplace, 
+  rehydrateGranularBirthplaces,
   LOCAL_VILLAGE_SUGGESTIONS 
 } from '../constants/indiaLocations';
 import { getPotentialFathers, getPotentialMothers, getMemberBirthYear, getMemberMarriageYear } from '../utils/familyTreeResolver';
@@ -211,7 +212,8 @@ export default function MemberModal({
       setErrors({});
       setScannedLast4('');
       if (existingMember) {
-        const merged = { ...initialData, ...existingMember };
+        const rehydratedMember = rehydrateGranularBirthplaces(existingMember);
+        const merged = { ...initialData, ...rehydratedMember };
         // Determine SC/ST radio state
         merged.q10a_sc = existingMember.q10a_sc || (existingMember.q10a_sc_st === 1 ? 1 : 2);
         merged.q10b_st = existingMember.q10b_st || (existingMember.q10a_sc_st === 2 ? 1 : 2);
