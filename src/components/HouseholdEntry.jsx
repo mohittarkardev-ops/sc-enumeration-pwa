@@ -1475,6 +1475,7 @@ export default function HouseholdEntry({
         existingMember={activeMemberIndex !== null ? members[activeMemberIndex] : null}
         headMember={members.length > 0 ? members[0] : null}
         householdMembers={members}
+        settings={settings}
       />
 
     </div>

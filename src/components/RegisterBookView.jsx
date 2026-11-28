@@ -667,7 +667,9 @@ const HouseholdProformaSheet = memo(function HouseholdProformaSheet({
                     {/* Q.26 Birth Place */}
                     <td className="border-r border-slate-700 p-1 text-[9.5px]">
                       {m.q26_birth_place_type === 'here' ? (
-                        <span className="font-bold text-emerald-800">यहीं [✓]</span>
+                        <span className="font-bold text-emerald-800" title={m.q26_birth_village || 'यहीं'}>
+                          {m.q26_birth_village ? `${m.q26_birth_village} [✓]` : 'यहीं [✓]'}
+                        </span>
                       ) : (
                         <span className="truncate block max-w-[75px]">{m.q26_birth_place_details || 'अन्यत्र'}</span>
                       )}
@@ -676,7 +678,9 @@ const HouseholdProformaSheet = memo(function HouseholdProformaSheet({
                     {/* Q.27 Last Residence */}
                     <td className="border-r border-slate-700 p-1 text-[9.5px]">
                       {m.q27_last_residence_type === 'here' ? (
-                        <span className="font-bold text-emerald-800">यहीं [✓]</span>
+                        <span className="font-bold text-emerald-800" title={m.q27_last_residence_village || 'जन्म से यहीं'}>
+                          {m.q27_last_residence_village ? `${m.q27_last_residence_village} [✓]` : 'यहीं [✓]'}
+                        </span>
                       ) : (
                         <span className="truncate block max-w-[75px]">{m.q27_last_residence_details || 'अन्यत्र'}</span>
                       )}

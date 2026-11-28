@@ -732,7 +732,9 @@ export default function CensusProformaView({
                           {/* Q.26 Birth Place */}
                           <td className="border-r border-slate-700 p-1 text-[10px] text-left truncate max-w-[85px]">
                             {m.q26_birth_place_type === 'here' ? (
-                              <span className="font-bold text-emerald-800">✓ यहीं</span>
+                              <span className="font-bold text-emerald-800" title={m.q26_birth_village || 'यहीं'}>
+                                ✓ {m.q26_birth_village || 'यहीं'}
+                              </span>
                             ) : (
                               <span>{m.q26_birth_place_details || m.q26_birth_state}</span>
                             )}
@@ -741,7 +743,9 @@ export default function CensusProformaView({
                           {/* Q.27 Last Residence & Rural/Urban */}
                           <td className="border-r border-slate-700 p-1 text-[10px] text-left truncate max-w-[85px]">
                             {m.q27_last_residence_type === 'here' ? (
-                              <span className="font-bold text-emerald-800">✓ जन्म से यहीं</span>
+                              <span className="font-bold text-emerald-800" title={m.q27_last_residence_village || 'जन्म से यहीं'}>
+                                ✓ {m.q27_last_residence_village ? `${m.q27_last_residence_village} (यहीं)` : 'जन्म से यहीं'}
+                              </span>
                             ) : (
                               <div>
                                 <span>{m.q27_last_residence_details || m.q27_last_residence_state}</span>

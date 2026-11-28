@@ -57,6 +57,7 @@ import {
 import { getPotentialFathers, getPotentialMothers, getMemberBirthYear, getMemberMarriageYear } from '../utils/familyTreeResolver';
 import { isEnglishText, transliterateEnglishToHindi } from '../utils/hindiTransliteration';
 import SearchableSelect from './SearchableSelect';
+import { db } from '../db/db';
 
 
 export default function MemberModal({
@@ -66,10 +67,27 @@ export default function MemberModal({
   serialNo,
   existingMember = null,
   headMember = null,
-  householdMembers = []
+  householdMembers = [],
+  settings = null
 }) {
   const [activeTab, setActiveTab] = useState(0);
   const [errors, setErrors] = useState({});
+
+  const [activeSettings, setActiveSettings] = useState(settings || null);
+
+  useEffect(() => {
+    if (settings) {
+      setActiveSettings(settings);
+    } else {
+      db.settings.get('active_settings').then((st) => {
+        if (st) setActiveSettings(st);
+      }).catch(() => {});
+    }
+  }, [settings, isOpen]);
+
+  const currentVillageName = activeSettings?.ward_village_name?.trim() || '';
+  const currentDistrictName = activeSettings?.district_name || 'मथुरा (Mathura)';
+  const currentStateName = activeSettings?.state_name || 'उत्तर प्रदेश (Uttar Pradesh)';
 
   const [isAgeLocked, setIsAgeLocked] = useState(false);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
@@ -101,8 +119,8 @@ export default function MemberModal({
     q11_father_alive: true,
     q11_father_dob: '',
     q11_father_birthplace: '',
-    q11_father_birth_state: 'उत्तर प्रदेश (Uttar Pradesh)',
-    q11_father_birth_district: 'मथुरा (Mathura)',
+    q11_father_birth_state: currentStateName,
+    q11_father_birth_district: currentDistrictName,
     q11_father_birth_village: '',
     q11_father_religion: 1,
     q12_mother_in_hh: false,
@@ -111,8 +129,8 @@ export default function MemberModal({
     q12_mother_alive: true,
     q12_mother_dob: '',
     q12_mother_birthplace: '',
-    q12_mother_birth_state: 'उत्तर प्रदेश (Uttar Pradesh)',
-    q12_mother_birth_district: 'मथुरा (Mathura)',
+    q12_mother_birth_state: currentStateName,
+    q12_mother_birth_district: currentDistrictName,
     q12_mother_birth_village: '',
     q12_mother_religion: 1,
     q13a_disabled: 2,
@@ -137,15 +155,15 @@ export default function MemberModal({
     q25b_travel_time_min: '',
     q25c_travel_mode: 0,
     q26_birth_place_type: 'here',
-    q26_birth_state: 'उत्तर प्रदेश (Uttar Pradesh)',
-    q26_birth_district: 'मथुरा (Mathura)',
-    q26_birth_village: '',
-    q26_birth_place_details: '',
+    q26_birth_state: currentStateName,
+    q26_birth_district: currentDistrictName,
+    q26_birth_village: currentVillageName || '',
+    q26_birth_place_details: currentVillageName ? formatBirthplace(currentStateName, currentDistrictName, currentVillageName) : '',
     q27_last_residence_type: 'here',
-    q27_last_residence_state: 'उत्तर प्रदेश (Uttar Pradesh)',
-    q27_last_residence_district: 'मथुरा (Mathura)',
-    q27_last_residence_village: '',
-    q27_last_residence_details: '',
+    q27_last_residence_state: currentStateName,
+    q27_last_residence_district: currentDistrictName,
+    q27_last_residence_village: currentVillageName || '',
+    q27_last_residence_details: currentVillageName ? formatBirthplace(currentStateName, currentDistrictName, currentVillageName) : '',
     q27b_rural_urban: 1,
     q28_migration_reason: '',
     q29_residence_duration_years: '',
@@ -158,7 +176,7 @@ export default function MemberModal({
     q33_children_born_last_year_female: 0,
     q33_children_born_last_year_male: 0,
     q34a_covid_vaccinated: 1,
-    q34b_covid_vaccine_place: 'मथुरा (Mathura), उत्तर प्रदेश (Uttar Pradesh)',
+    q34b_covid_vaccine_place: `${currentDistrictName}, ${currentStateName}`,
     q35_bank_accounts_count: 1,
     q36_mobile_number: '',
     q37_aadhaar_number: '',
@@ -230,6 +248,22 @@ export default function MemberModal({
             : String(merged.q14b_other_languages).split(/[,|]+/).map((s) => s.trim()).filter(Boolean);
           merged.q14b_other_lang1 = langArr[0] || '';
           merged.q14c_other_lang2 = langArr[1] || '';
+        }
+
+        // Auto-refer to active village if local resident ('here')
+        if (currentVillageName) {
+          if (merged.q26_birth_place_type === 'here' && (!merged.q26_birth_village || merged.q26_birth_village === 'इसी गांव में')) {
+            merged.q26_birth_village = currentVillageName;
+            merged.q26_birth_state = merged.q26_birth_state || currentStateName;
+            merged.q26_birth_district = merged.q26_birth_district || currentDistrictName;
+            merged.q26_birth_place_details = formatBirthplace(merged.q26_birth_state, merged.q26_birth_district, currentVillageName);
+          }
+          if (merged.q27_last_residence_type === 'here' && (!merged.q27_last_residence_village || merged.q27_last_residence_village === 'इसी गांव में')) {
+            merged.q27_last_residence_village = currentVillageName;
+            merged.q27_last_residence_state = merged.q27_last_residence_state || currentStateName;
+            merged.q27_last_residence_district = merged.q27_last_residence_district || currentDistrictName;
+            merged.q27_last_residence_details = formatBirthplace(merged.q27_last_residence_state, merged.q27_last_residence_district, currentVillageName);
+          }
         }
         
         // Check if full DOB is present and valid to lock age (partial DOB keeps age editable)
@@ -359,13 +393,23 @@ export default function MemberModal({
           newData.q30_permanent_address_same = true;
           newData.q30_permanent_address = headMember.q30_permanent_address || '';
         }
+        if (currentVillageName) {
+          newData.q26_birth_village = currentVillageName;
+          newData.q26_birth_state = currentStateName;
+          newData.q26_birth_district = currentDistrictName;
+          newData.q26_birth_place_details = formatBirthplace(currentStateName, currentDistrictName, currentVillageName);
+          newData.q27_last_residence_village = currentVillageName;
+          newData.q27_last_residence_state = currentStateName;
+          newData.q27_last_residence_district = currentDistrictName;
+          newData.q27_last_residence_details = formatBirthplace(currentStateName, currentDistrictName, currentVillageName);
+        }
         setMarriageYear(mYear);
         setSpouseMarriageNotice(spouseInfo);
         setIsAgeLocked(false);
         setFormData(newData);
       }
     }
-  }, [isOpen, serialNo, existingMember, headMember, householdMembers]);
+  }, [isOpen, serialNo, existingMember, headMember, householdMembers, currentVillageName, currentDistrictName, currentStateName]);
 
   const potentialFathers = useMemo(
     () => (isOpen ? getPotentialFathers(formData, householdMembers) : []),
@@ -1005,40 +1049,51 @@ export default function MemberModal({
 
     // Ensure parent birthplaces are populated when outside household
     if (!cleaned.q11_father_in_hh && (cleaned.q11_father_birth_village || cleaned.q11_father_name)) {
+      if (cleaned.q11_father_birth_village === 'इसी गांव में' && currentVillageName) {
+        cleaned.q11_father_birth_village = currentVillageName;
+      }
       cleaned.q11_father_birthplace =
         cleaned.q11_father_birthplace ||
         formatBirthplace(
-          cleaned.q11_father_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)',
-          cleaned.q11_father_birth_district || 'मथुरा (Mathura)',
+          cleaned.q11_father_birth_state || currentStateName,
+          cleaned.q11_father_birth_district || currentDistrictName,
           cleaned.q11_father_birth_village || ''
         );
     }
     if (!cleaned.q12_mother_in_hh && (cleaned.q12_mother_birth_village || cleaned.q12_mother_name)) {
+      if (cleaned.q12_mother_birth_village === 'इसी गांव में' && currentVillageName) {
+        cleaned.q12_mother_birth_village = currentVillageName;
+      }
       cleaned.q12_mother_birthplace =
         cleaned.q12_mother_birthplace ||
         formatBirthplace(
-          cleaned.q12_mother_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)',
-          cleaned.q12_mother_birth_district || 'मथुरा (Mathura)',
+          cleaned.q12_mother_birth_state || currentStateName,
+          cleaned.q12_mother_birth_district || currentDistrictName,
           cleaned.q12_mother_birth_village || ''
         );
     }
 
-    // Ensure Q.26 birthplace details string is always built when outside current village
+    // Ensure Q.26 birthplace details string is always built
     if (cleaned.q26_birth_place_type && cleaned.q26_birth_place_type !== 'here') {
       cleaned.q26_birth_place_details = formatBirthplace(
-        cleaned.q26_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)',
-        cleaned.q26_birth_district || 'मथुरा (Mathura)',
+        cleaned.q26_birth_state || currentStateName,
+        cleaned.q26_birth_district || currentDistrictName,
         cleaned.q26_birth_village || ''
       );
     } else {
-      cleaned.q26_birth_place_details = '';
+      const vHere = currentVillageName || cleaned.q26_birth_village || 'इसी गांव में';
+      cleaned.q26_birth_place_type = 'here';
+      cleaned.q26_birth_village = vHere;
+      cleaned.q26_birth_state = cleaned.q26_birth_state || currentStateName;
+      cleaned.q26_birth_district = cleaned.q26_birth_district || currentDistrictName;
+      cleaned.q26_birth_place_details = formatBirthplace(cleaned.q26_birth_state, cleaned.q26_birth_district, vHere);
     }
 
     // Ensure Q.27 last residence details string and UI-defaulted Q.28 / Q.29 values are saved
     if (cleaned.q27_last_residence_type && cleaned.q27_last_residence_type !== 'here') {
       cleaned.q27_last_residence_details = formatBirthplace(
-        cleaned.q27_last_residence_state || 'उत्तर प्रदेश (Uttar Pradesh)',
-        cleaned.q27_last_residence_district || 'मथुरा (Mathura)',
+        cleaned.q27_last_residence_state || currentStateName,
+        cleaned.q27_last_residence_district || currentDistrictName,
         cleaned.q27_last_residence_village || ''
       );
       if (isBahu || isMarriedFemale) {
@@ -1048,7 +1103,14 @@ export default function MemberModal({
         }
       }
     } else {
-      cleaned.q27_last_residence_details = '';
+      const vHere = currentVillageName || cleaned.q27_last_residence_village || 'इसी गांव में';
+      cleaned.q27_last_residence_type = 'here';
+      cleaned.q27_last_residence_village = vHere;
+      cleaned.q27_last_residence_state = cleaned.q27_last_residence_state || currentStateName;
+      cleaned.q27_last_residence_district = cleaned.q27_last_residence_district || currentDistrictName;
+      cleaned.q27_last_residence_details = formatBirthplace(cleaned.q27_last_residence_state, cleaned.q27_last_residence_district, vHere);
+      cleaned.q28_migration_reason = '';
+      cleaned.q29_residence_duration_years = '';
     }
 
     // Keep nationality & COVID-19 vaccine place clean
@@ -2188,23 +2250,37 @@ export default function MemberModal({
                               className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white font-medium"
                             />
                             <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-1">
-                              {LOCAL_VILLAGE_SUGGESTIONS.slice(0, 6).map((sug) => (
-                                <button
-                                  key={sug}
-                                  type="button"
-                                  onClick={() => {
-                                    const val = sug.includes('Here') ? 'इसी गांव में' : sug;
-                                    setFormData((prev) => ({
-                                      ...prev,
-                                      q11_father_birth_village: val,
-                                      q11_father_birthplace: formatBirthplace(prev.q11_father_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)', prev.q11_father_birth_district || 'मथुरा (Mathura)', val)
-                                    }));
-                                  }}
-                                  className="text-[10px] px-2 py-0.5 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-full text-slate-700 whitespace-nowrap active:scale-95 transition-all"
-                                >
-                                  {sug}
-                                </button>
-                              ))}
+                              {LOCAL_VILLAGE_SUGGESTIONS.slice(0, 6).map((sug) => {
+                                const isHere = sug.includes('Here') || sug.includes('इसी गांव');
+                                const val = isHere ? (currentVillageName || 'इसी गांव में') : sug;
+                                const label = isHere ? (currentVillageName ? `📍 ${currentVillageName} (वर्तमान गांव)` : '📍 इसी गांव में') : sug;
+                                return (
+                                  <button
+                                    key={sug}
+                                    type="button"
+                                    onClick={() => {
+                                      setFormData((prev) => {
+                                        const targetState = isHere ? currentStateName : (prev.q11_father_birth_state || currentStateName);
+                                        const targetDistrict = isHere ? currentDistrictName : (prev.q11_father_birth_district || currentDistrictName);
+                                        return {
+                                          ...prev,
+                                          q11_father_birth_state: targetState,
+                                          q11_father_birth_district: targetDistrict,
+                                          q11_father_birth_village: val,
+                                          q11_father_birthplace: formatBirthplace(targetState, targetDistrict, val)
+                                        };
+                                      });
+                                    }}
+                                    className={`text-[10px] px-2 py-0.5 border rounded-full whitespace-nowrap active:scale-95 transition-all ${
+                                      isHere
+                                        ? 'bg-blue-50 hover:bg-blue-100 border-blue-300 text-[#0B3B60] font-bold'
+                                        : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700 font-medium'
+                                    }`}
+                                  >
+                                    {label}
+                                  </button>
+                                );
+                              })}
                             </div>
                           </div>
                         </>
@@ -2539,23 +2615,37 @@ export default function MemberModal({
                               className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white font-medium"
                             />
                             <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-1">
-                              {LOCAL_VILLAGE_SUGGESTIONS.slice(0, 6).map((sug) => (
-                                <button
-                                  key={sug}
-                                  type="button"
-                                  onClick={() => {
-                                    const val = sug.includes('Here') ? 'इसी गांव में' : sug;
-                                    setFormData((prev) => ({
-                                      ...prev,
-                                      q12_mother_birth_village: val,
-                                      q12_mother_birthplace: formatBirthplace(prev.q12_mother_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)', prev.q12_mother_birth_district || 'मथुरा (Mathura)', val)
-                                    }));
-                                  }}
-                                  className="text-[10px] px-2 py-0.5 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-full text-slate-700 whitespace-nowrap active:scale-95 transition-all"
-                                >
-                                  {sug}
-                                </button>
-                              ))}
+                              {LOCAL_VILLAGE_SUGGESTIONS.slice(0, 6).map((sug) => {
+                                const isHere = sug.includes('Here') || sug.includes('इसी गांव');
+                                const val = isHere ? (currentVillageName || 'इसी गांव में') : sug;
+                                const label = isHere ? (currentVillageName ? `📍 ${currentVillageName} (वर्तमान गांव)` : '📍 इसी गांव में') : sug;
+                                return (
+                                  <button
+                                    key={sug}
+                                    type="button"
+                                    onClick={() => {
+                                      setFormData((prev) => {
+                                        const targetState = isHere ? currentStateName : (prev.q12_mother_birth_state || currentStateName);
+                                        const targetDistrict = isHere ? currentDistrictName : (prev.q12_mother_birth_district || currentDistrictName);
+                                        return {
+                                          ...prev,
+                                          q12_mother_birth_state: targetState,
+                                          q12_mother_birth_district: targetDistrict,
+                                          q12_mother_birth_village: val,
+                                          q12_mother_birthplace: formatBirthplace(targetState, targetDistrict, val)
+                                        };
+                                      });
+                                    }}
+                                    className={`text-[10px] px-2 py-0.5 border rounded-full whitespace-nowrap active:scale-95 transition-all ${
+                                      isHere
+                                        ? 'bg-blue-50 hover:bg-blue-100 border-blue-300 text-[#0B3B60] font-bold'
+                                        : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700 font-medium'
+                                    }`}
+                                  >
+                                    {label}
+                                  </button>
+                                );
+                              })}
                             </div>
                           </div>
                         </>
@@ -3541,31 +3631,34 @@ export default function MemberModal({
               <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 p-3 rounded-xl flex items-center justify-between gap-2 shadow-xs">
                 <div>
                   <p className="text-xs sm:text-sm font-extrabold text-[#0B3B60]">
-                    ✓ जन्म से इसी गांव/स्थान पर स्थायी निवासी
+                    ✓ जन्म से {currentVillageName ? `इसी गांव (${currentVillageName})` : 'इसी गांव/स्थान'} पर स्थायी निवासी
                   </p>
                   <p className="text-[11px] text-slate-600">
-                    प्र. 26 व 27 'यहीं', प्रवास लागू नहीं, व पता स्वतः सेट करें
+                    प्र. 26 व 27 '{currentVillageName || 'यहीं'}', प्रवास लागू नहीं, व पता स्वतः सेट करें
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setFormData((prev) => ({
-                    ...prev,
-                    q26_birth_place_type: 'here',
-                    q26_birth_state: 'उत्तर प्रदेश (Uttar Pradesh)',
-                    q26_birth_district: 'मथुरा (Mathura)',
-                    q26_birth_village: '',
-                    q26_birth_place_details: '',
-                    q27_last_residence_type: 'here',
-                    q27_last_residence_state: 'उत्तर प्रदेश (Uttar Pradesh)',
-                    q27_last_residence_district: 'मथुरा (Mathura)',
-                    q27_last_residence_village: '',
-                    q27_last_residence_details: '',
-                    q28_migration_reason: '',
-                    q29_residence_duration_years: '',
-                    q30_permanent_address_same: true,
-                    q30_permanent_address: headMember?.q30_permanent_address || prev.q30_permanent_address || ''
-                  }))}
+                  onClick={() => {
+                    const vName = currentVillageName || 'इसी गांव में';
+                    setFormData((prev) => ({
+                      ...prev,
+                      q26_birth_place_type: 'here',
+                      q26_birth_state: currentStateName,
+                      q26_birth_district: currentDistrictName,
+                      q26_birth_village: vName,
+                      q26_birth_place_details: formatBirthplace(currentStateName, currentDistrictName, vName),
+                      q27_last_residence_type: 'here',
+                      q27_last_residence_state: currentStateName,
+                      q27_last_residence_district: currentDistrictName,
+                      q27_last_residence_village: vName,
+                      q27_last_residence_details: formatBirthplace(currentStateName, currentDistrictName, vName),
+                      q28_migration_reason: '',
+                      q29_residence_duration_years: '',
+                      q30_permanent_address_same: true,
+                      q30_permanent_address: headMember?.q30_permanent_address || prev.q30_permanent_address || ''
+                    }));
+                  }}
                   className="px-3.5 py-1.5 bg-[#0B3B60] hover:bg-[#072F5F] text-white rounded-lg text-xs font-bold shrink-0 shadow-xs active:scale-95 transition-all"
                 >
                   1-टैप सेट करें
@@ -3603,7 +3696,7 @@ export default function MemberModal({
 
                 <div className="grid grid-cols-3 gap-1.5">
                   {[
-                    { code: 'here', label: '1 - इसी गांव में' },
+                    { code: 'here', label: currentVillageName ? `1 - इसी गांव में (${currentVillageName})` : '1 - इसी गांव में' },
                     { code: 'india', label: '2 - भारत में अन्यत्र' },
                     { code: 'outside', label: '3 - भारत के बाहर' }
                   ].map((item) => (
@@ -3622,8 +3715,8 @@ export default function MemberModal({
                           };
                         }
                         if (item.code === 'india') {
-                          const st = prev.q26_birth_state === 'भारत के बाहर (Outside India)' ? 'उत्तर प्रदेश (Uttar Pradesh)' : (prev.q26_birth_state || 'उत्तर प्रदेश (Uttar Pradesh)');
-                          const dist = prev.q26_birth_state === 'भारत के बाहर (Outside India)' ? (getDistrictsForState(st)[0] || 'मथुरा (Mathura)') : (prev.q26_birth_district || 'मथुरा (Mathura)');
+                          const st = prev.q26_birth_state === 'भारत के बाहर (Outside India)' ? currentStateName : (prev.q26_birth_state || currentStateName);
+                          const dist = prev.q26_birth_state === 'भारत के बाहर (Outside India)' ? (getDistrictsForState(st)[0] || currentDistrictName) : (prev.q26_birth_district || currentDistrictName);
                           return {
                             ...prev,
                             q26_birth_place_type: 'india',
@@ -3632,7 +3725,15 @@ export default function MemberModal({
                             q26_birth_place_details: formatBirthplace(st, dist, prev.q26_birth_village)
                           };
                         }
-                        return { ...prev, q26_birth_place_type: 'here' };
+                        const vName = currentVillageName || 'इसी गांव में';
+                        return {
+                          ...prev,
+                          q26_birth_place_type: 'here',
+                          q26_birth_state: currentStateName,
+                          q26_birth_district: currentDistrictName,
+                          q26_birth_village: vName,
+                          q26_birth_place_details: formatBirthplace(currentStateName, currentDistrictName, vName)
+                        };
                       })}
                       className={`py-2.5 px-2 rounded-xl text-xs font-bold min-h-[42px] border ${
                         formData.q26_birth_place_type === item.code
@@ -3644,6 +3745,20 @@ export default function MemberModal({
                     </button>
                   ))}
                 </div>
+
+                {formData.q26_birth_place_type === 'here' && (
+                  <div className="pt-1.5 flex items-center justify-between bg-emerald-50/70 border border-emerald-200 p-2.5 rounded-xl text-xs">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span className="font-bold text-emerald-950 truncate">
+                        जन्म स्थान: <span className="underline decoration-emerald-400 font-extrabold">{formData.q26_birth_village || currentVillageName || 'स्थानीय गाँव'}</span>, {formData.q26_birth_district || currentDistrictName} ({formData.q26_birth_state || currentStateName})
+                      </span>
+                    </div>
+                    <span className="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-md shrink-0">
+                      गणना स्थल
+                    </span>
+                  </div>
+                )}
 
                 {formData.q26_birth_place_type === 'outside' && (
                   <div className="pt-2 border-t border-slate-200 space-y-2 bg-slate-50/70 p-2.5 rounded-xl">
@@ -3770,7 +3885,16 @@ export default function MemberModal({
 
                       {/* Mathura Village suggestion chips */}
                       <div className="flex flex-wrap gap-1 mt-1.5">
-                        {LOCAL_VILLAGE_SUGGESTIONS.slice(1, 8).map((chip) => (
+                        {currentVillageName && (
+                          <button
+                            type="button"
+                            onClick={() => handleBirthVillageChange(currentVillageName)}
+                            className="px-2 py-0.5 text-[10px] font-bold bg-blue-50 border border-blue-300 hover:bg-blue-100 text-[#0B3B60] rounded-md transition-colors"
+                          >
+                            📍 {currentVillageName} (वर्तमान गांव)
+                          </button>
+                        )}
+                        {LOCAL_VILLAGE_SUGGESTIONS.filter((chip) => !chip.includes('Here') && chip !== currentVillageName).slice(0, 7).map((chip) => (
                           <button
                             key={chip}
                             type="button"
@@ -3848,7 +3972,7 @@ export default function MemberModal({
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                   {[
-                    { code: 'here', label: '1 - जन्म से यहीं' },
+                    { code: 'here', label: currentVillageName ? `1 - जन्म से यहीं (${currentVillageName})` : '1 - जन्म से यहीं' },
                     { code: 'rural', label: '2 - अन्य ग्रामीण' },
                     { code: 'urban', label: '3 - अन्य शहरी' },
                     { code: 'outside', label: '4 - भारत के बाहर' }
@@ -3859,6 +3983,15 @@ export default function MemberModal({
                       onClick={() => {
                         setFormData((prev) => {
                           const next = { ...prev, q27_last_residence_type: item.code };
+                          if (item.code === 'here') {
+                            const vName = currentVillageName || 'इसी गांव में';
+                            next.q27_last_residence_state = currentStateName;
+                            next.q27_last_residence_district = currentDistrictName;
+                            next.q27_last_residence_village = vName;
+                            next.q27_last_residence_details = formatBirthplace(currentStateName, currentDistrictName, vName);
+                            next.q28_migration_reason = '';
+                            next.q29_residence_duration_years = '';
+                          }
                           if (item.code === 'rural') next.q27b_rural_urban = 1;
                           if (item.code === 'urban') next.q27b_rural_urban = 2;
                           if (item.code === 'outside') {
@@ -3868,9 +4001,9 @@ export default function MemberModal({
                             next.q27_last_residence_village = '';
                             next.q27_last_residence_details = formatBirthplace('भारत के बाहर (Outside India)', c, '');
                           } else if (item.code !== 'here' && prev.q27_last_residence_state === 'भारत के बाहर (Outside India)') {
-                            next.q27_last_residence_state = 'उत्तर प्रदेश (Uttar Pradesh)';
-                            next.q27_last_residence_district = 'मथुरा (Mathura)';
-                            next.q27_last_residence_details = formatBirthplace('उत्तर प्रदेश (Uttar Pradesh)', 'मथुरा (Mathura)', prev.q27_last_residence_village);
+                            next.q27_last_residence_state = currentStateName;
+                            next.q27_last_residence_district = currentDistrictName;
+                            next.q27_last_residence_details = formatBirthplace(currentStateName, currentDistrictName, prev.q27_last_residence_village);
                           }
                           if (item.code !== 'here') {
                             if (!next.q28_migration_reason && (isBahu || isMarriedFemale)) {
@@ -3894,6 +4027,20 @@ export default function MemberModal({
                     </button>
                   ))}
                 </div>
+
+                {formData.q27_last_residence_type === 'here' && (
+                  <div className="pt-1.5 flex items-center justify-between bg-emerald-50/70 border border-emerald-200 p-2.5 rounded-xl text-xs">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span className="font-bold text-emerald-950 truncate">
+                        पूर्व निवास: <span className="underline decoration-emerald-400 font-extrabold">{formData.q27_last_residence_village || currentVillageName || 'स्थानीय गाँव'}</span> (जन्म से यहीं स्थायी निवासी, कोई पूर्व प्रवास नहीं)
+                      </span>
+                    </div>
+                    <span className="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-md shrink-0">
+                      स्थानीय निवासी
+                    </span>
+                  </div>
+                )}
 
                 {formData.q27_last_residence_type !== 'here' && (
                   <div className="pt-2 border-t border-slate-200 space-y-2.5 bg-slate-50/70 p-2.5 rounded-xl">
