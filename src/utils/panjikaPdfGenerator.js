@@ -61,23 +61,29 @@ export async function generatePanjikaPdf({
 
   const totalPages = renderQueue.length;
 
-  // Create isolated offscreen container for rendering React components
+  // Ensure all web fonts (Noto Sans Devanagari, Hind, JetBrains Mono) are fully loaded
+  if (document && document.fonts) {
+    await document.fonts.ready;
+  }
+
+  // Create isolated container placed at normal screen coordinates (0, 0)
+  // Behind the progress modal (z-index 40 < modal z-index 50) so text metrics are 100% accurate!
   const hostDiv = document.createElement('div');
   hostDiv.id = 'panjika-pdf-renderer-host';
   hostDiv.style.position = 'fixed';
-  hostDiv.style.left = '-10000px';
-  hostDiv.style.top = '0';
-  hostDiv.style.width = '1122px';
-  hostDiv.style.minHeight = '793px';
+  hostDiv.style.left = '0px';
+  hostDiv.style.top = '0px';
+  hostDiv.style.width = '1360px';
+  hostDiv.style.height = '962px';
   hostDiv.style.background = '#ffffff';
-  hostDiv.style.zIndex = '-9999';
+  hostDiv.style.zIndex = '40';
   hostDiv.style.overflow = 'hidden';
+  hostDiv.style.pointerEvents = 'none';
   document.body.appendChild(hostDiv);
 
   const root = createRoot(hostDiv);
 
-  // Initialize jsPDF in A4 Landscape format
-  // A4 Landscape = 297mm width × 210mm height
+  // Initialize jsPDF in A4 Landscape format (297mm width × 210mm height)
   const pdf = new jsPDF({
     orientation: 'landscape',
     unit: 'mm',
@@ -115,8 +121,8 @@ export async function generatePanjikaPdf({
             totalChunks: item.totalChunks
           })
         );
-        // Wait for fonts & layout stabilization
-        setTimeout(resolve, 80);
+        // Wait for fonts & DOM layout stabilization
+        setTimeout(resolve, 140);
       });
 
       const sheetElement = hostDiv.firstElementChild;
@@ -130,19 +136,21 @@ export async function generatePanjikaPdf({
         useCORS: true,
         logging: false,
         backgroundColor: '#ffffff',
-        width: 1122,
-        windowWidth: 1122
+        width: 1360,
+        height: 962,
+        windowWidth: 1360,
+        windowHeight: 962
       });
 
-      // Convert canvas to optimized JPEG
-      const imgData = canvas.toDataURL('image/jpeg', 0.94);
+      // Convert canvas to lossless PNG for pristine typography & borders
+      const imgData = canvas.toDataURL('image/png');
 
       if (pageIdx > 0) {
         pdf.addPage([297, 210], 'landscape');
       }
 
-      // Add full bleed into A4 landscape page (297mm × 210mm)
-      pdf.addImage(imgData, 'JPEG', 0, 0, 297, 210, undefined, 'FAST');
+      // Add full bleed into A4 landscape page (297mm × 210mm) with high quality resampling
+      pdf.addImage(imgData, 'PNG', 0, 0, 297, 210, undefined, 'SLOW');
     }
 
     // Determine filename
