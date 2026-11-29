@@ -1,4 +1,4 @@
-const CACHE_NAME = 'census-pwa-v4';
+const CACHE_NAME = 'census-pwa-v5';
 
 self.addEventListener('install', (e) => {
   self.skipWaiting();
