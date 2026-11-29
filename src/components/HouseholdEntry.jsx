@@ -596,8 +596,8 @@ export default function HouseholdEntry({
         q14a_mother_tongue: finalMotherTongue,
         q36_mobile_number: finalMobile,
         q38_voter_id_epic: memAge < 18 ? '' : (mem.q38_voter_id_epic || ''),
-        q39_passport_number: memAge < 18 ? '' : (mem.q39_passport_number || ''),
-        q40_driving_license: memAge < 18 ? 2 : (Number(mem.q40_driving_license) || 2),
+        q39_passport_number: mem.q39_passport_number || '',
+        q40_driving_license: memAge < 16 ? 2 : (Number(mem.q40_driving_license) || 2),
         sync_status: 'pending',
         created_at: mem.created_at || nowIso,
         updated_at: nowIso

@@ -571,12 +571,12 @@ export const CompactHouseholdSheet = memo(function CompactHouseholdSheet({
 
                       {/* Q.39 Passport */}
                       <td className="border-r border-slate-600 p-0.5">
-                        <CompactSingleBox value={memAge >= 18 ? (m.q39_passport_number && m.q39_passport_number !== 'नहीं' ? '1' : '2') : '2'} />
+                        <CompactSingleBox value={m.q39_passport_number && m.q39_passport_number !== 'नहीं' ? '1' : '2'} />
                       </td>
 
                       {/* Q.40 DL */}
                       <td className="p-0.5">
-                        <CompactSingleBox value={memAge >= 18 ? (m.q40_driving_license || 2) : 2} />
+                        <CompactSingleBox value={memAge >= 16 ? (m.q40_driving_license || 2) : 2} />
                       </td>
                     </tr>
                   );

@@ -268,8 +268,8 @@ export default function QuickMemberModal({
       q36_mobile_number: (serialNo > 1 && !existingMember?.has_custom_mobile) ? (headMobile || existingMember?.q36_mobile_number || '') : (existingMember?.q36_mobile_number || ''),
       q37_aadhaar_number: cleanAadhaar,
       q38_voter_id_epic: finalAge < 18 ? '' : (existingMember?.q38_voter_id_epic || ''),
-      q39_passport_number: finalAge < 18 ? '' : (existingMember?.q39_passport_number || ''),
-      q40_driving_license: finalAge < 18 ? 2 : (Number(existingMember?.q40_driving_license) || 2)
+      q39_passport_number: existingMember?.q39_passport_number || '',
+      q40_driving_license: finalAge < 16 ? 2 : (Number(existingMember?.q40_driving_license) || 2)
     };
 
     onSave(memberData, addAnother);
