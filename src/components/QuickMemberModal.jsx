@@ -240,6 +240,7 @@ export default function QuickMemberModal({
     }
 
     const finalSocialCategory = sc === 1 ? 1 : (st === 1 ? 2 : 3);
+    const headMobile = head ? (head.q36_mobile_number || '') : '';
 
     const memberData = {
       ...(existingMember || {}),
@@ -264,8 +265,11 @@ export default function QuickMemberModal({
       q30_permanent_address_same: !scannedAddress,
       q30_permanent_address: scannedAddress || existingMember?.q30_permanent_address || head?.q30_permanent_address || '',
       q35_bank_accounts_count: existingMember?.q35_bank_accounts_count ?? 1,
-      q36_mobile_number: existingMember?.q36_mobile_number || '',
-      q37_aadhaar_number: cleanAadhaar
+      q36_mobile_number: (serialNo > 1 && !existingMember?.has_custom_mobile) ? (headMobile || existingMember?.q36_mobile_number || '') : (existingMember?.q36_mobile_number || ''),
+      q37_aadhaar_number: cleanAadhaar,
+      q38_voter_id_epic: finalAge < 18 ? '' : (existingMember?.q38_voter_id_epic || ''),
+      q39_passport_number: finalAge < 18 ? '' : (existingMember?.q39_passport_number || ''),
+      q40_driving_license: finalAge < 18 ? 2 : (Number(existingMember?.q40_driving_license) || 2)
     };
 
     onSave(memberData, addAnother);

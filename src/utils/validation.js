@@ -481,7 +481,7 @@ export const validateMemberRecord = (member, existingMembers = [], currentIndex 
     if (!epicCheck.isValid) errors.q38_voter_id_epic = epicCheck.message;
   }
 
-  if (member.q39_passport_number) {
+  if (age >= 18 && member.q39_passport_number) {
     const passCheck = validatePassportNumber(member.q39_passport_number);
     if (!passCheck.isValid) errors.q39_passport_number = passCheck.message;
   }

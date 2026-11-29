@@ -94,6 +94,9 @@ export default function MemberModal({
   const [scannedLast4, setScannedLast4] = useState('');
   const [spouseMarriageNotice, setSpouseMarriageNotice] = useState(null);
 
+  const headMobile = headMember?.q36_mobile_number || '';
+  const [useHeadMobile, setUseHeadMobile] = useState(serialNo > 1);
+
   const initialData = {
     local_id: existingMember?.local_id || ('mem_temp_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6)),
     serial_no: serialNo,
@@ -265,6 +268,23 @@ export default function MemberModal({
             merged.q27_last_residence_details = formatBirthplace(merged.q27_last_residence_state, merged.q27_last_residence_district, currentVillageName);
           }
         }
+
+        // Auto-sync head mobile for non-head members unless explicitly marked custom
+        if (serialNo > 1) {
+          const isExplicitCustom = Boolean(existingMember.has_custom_mobile && existingMember.q36_mobile_number && existingMember.q36_mobile_number !== headMobile);
+          setUseHeadMobile(!isExplicitCustom);
+          if (!isExplicitCustom && headMobile) {
+            merged.q36_mobile_number = headMobile;
+          }
+        }
+
+        // Auto-enforce legal document ages (under 18: no voter ID, adult passport, or DL)
+        const currentMemberAge = Number(merged.q4b_age) || 0;
+        if (currentMemberAge < 18) {
+          merged.q38_voter_id_epic = '';
+          merged.q39_passport_number = '';
+          merged.q40_driving_license = 2;
+        }
         
         // Check if full DOB is present and valid to lock age (partial DOB keeps age editable)
         if (merged.q4a_dob && merged.q4a_dob.trim() !== '') {
@@ -403,13 +423,19 @@ export default function MemberModal({
           newData.q27_last_residence_district = currentDistrictName;
           newData.q27_last_residence_details = formatBirthplace(currentStateName, currentDistrictName, currentVillageName);
         }
+        if (serialNo > 1) {
+          setUseHeadMobile(true);
+          if (headMobile) {
+            newData.q36_mobile_number = headMobile;
+          }
+        }
         setMarriageYear(mYear);
         setSpouseMarriageNotice(spouseInfo);
         setIsAgeLocked(false);
         setFormData(newData);
       }
     }
-  }, [isOpen, serialNo, existingMember, headMember, householdMembers, currentVillageName, currentDistrictName, currentStateName]);
+  }, [isOpen, serialNo, existingMember, headMember, householdMembers, currentVillageName, currentDistrictName, currentStateName, headMobile]);
 
   const potentialFathers = useMemo(
     () => (isOpen ? getPotentialFathers(formData, householdMembers) : []),
@@ -778,6 +804,11 @@ export default function MemberModal({
     const num = clean === '' ? '' : Math.min(125, parseInt(clean, 10));
     setFormData((prev) => {
       const next = { ...prev, q4b_age: num };
+      if (typeof num === 'number' && num < 18) {
+        next.q38_voter_id_epic = '';
+        next.q39_passport_number = '';
+        next.q40_driving_license = 2;
+      }
       if (typeof num === 'number' && num < 10) {
         next.q5_marital_status = 1; // 1 - अविवाहित
         next.q6_age_at_marriage = '';
@@ -817,6 +848,11 @@ export default function MemberModal({
             q4b_age: (!res.isPartial || prev.q4b_age === '' || prev.q4b_age === undefined) ? res.calculatedAge : prev.q4b_age
           };
           const effAge = Number(next.q4b_age);
+          if (!isNaN(effAge) && effAge < 18) {
+            next.q38_voter_id_epic = '';
+            next.q39_passport_number = '';
+            next.q40_driving_license = 2;
+          }
           if (!isNaN(effAge) && effAge < 10) {
             next.q5_marital_status = 1; // 1 - अविवाहित
             next.q6_age_at_marriage = '';
@@ -1119,6 +1155,21 @@ export default function MemberModal({
     }
     if (Number(cleaned.q34a_covid_vaccinated) !== 1) {
       cleaned.q34b_covid_vaccine_place = '';
+    }
+
+    // Mobile number sync: if non-head member uses head mobile, keep in sync
+    if (cleaned.serial_no > 1 && useHeadMobile && headMobile) {
+      cleaned.q36_mobile_number = headMobile;
+      cleaned.has_custom_mobile = false;
+    } else if (cleaned.serial_no > 1 && !useHeadMobile) {
+      cleaned.has_custom_mobile = true;
+    }
+
+    // Legal Document Ages: Under 18 years cannot hold Voter ID, Adult Passport, or Driving License
+    if (age < 18) {
+      cleaned.q38_voter_id_epic = '';
+      cleaned.q39_passport_number = '';
+      cleaned.q40_driving_license = 2; // नहीं
     }
 
     if (cleaned.q26_birth_village) saveRecentVillage(cleaned.q26_birth_village);
@@ -4643,19 +4694,7 @@ export default function MemberModal({
                   <label className="block text-xs sm:text-sm font-bold text-slate-900">
                     प्र. 36 मोबाइल नंबर (10 अंक)
                   </label>
-                  <div className="flex items-center gap-2.5">
-                    {formData.serial_no > 1 && headMember?.q36_mobile_number && headMember.q36_mobile_number !== 'नहीं' && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setFormData((prev) => ({ ...prev, q36_mobile_number: headMember.q36_mobile_number }));
-                          if (errors.q36_mobile_number) setErrors((prev) => ({ ...prev, q36_mobile_number: undefined }));
-                        }}
-                        className="text-xs text-[#0B3B60] hover:text-blue-900 font-bold underline active:scale-95 transition-all"
-                      >
-                        मुखिया का नंबर भरें
-                      </button>
-                    )}
+                  {formData.serial_no === 1 && (
                     <button
                       type="button"
                       onClick={() => setFormData((prev) => ({
@@ -4666,44 +4705,96 @@ export default function MemberModal({
                     >
                       {formData.q36_mobile_number === 'नहीं' ? '+ मोबाइल नंबर दर्ज करें' : 'मोबाइल उपलब्ध नहीं'}
                     </button>
-                  </div>
+                  )}
                 </div>
 
-                {formData.q36_mobile_number === 'नहीं' ? (
-                  <div className="flex items-center justify-between p-2.5 bg-slate-100 border border-slate-300 rounded-xl">
-                    <span className="text-xs font-bold text-slate-700">
-                      मोबाइल नंबर उपलब्ध नहीं है (<strong className="text-slate-900">'नहीं'</strong> दर्ज होगा)
-                    </span>
+                {formData.serial_no > 1 && useHeadMobile ? (
+                  <div className="flex items-center justify-between p-3 bg-blue-50/80 border border-blue-200 rounded-xl">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-8 h-8 rounded-lg bg-blue-100 flex items-center justify-center text-[#0B3B60] shrink-0 font-bold text-sm">
+                        📱
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-bold text-[#0B3B60]">
+                            मुखिया का मोबाइल नंबर स्वतः लागू:
+                          </span>
+                          <span className="font-mono text-sm font-black text-slate-900 bg-white px-2 py-0.5 rounded border border-blue-200 shadow-2xs">
+                            {headMobile || formData.q36_mobile_number || 'मुखिया का नंबर स्वतः सिंक'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-600 font-medium mt-0.5">
+                          ✓ परिवार के सभी सदस्यों हेतु समान नंबर (इनपुट बॉक्स हटाने व स्वतः सिंक का नियम लागू)।
+                        </p>
+                      </div>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => setFormData((prev) => ({ ...prev, q36_mobile_number: '' }))}
-                      className="px-2.5 py-1 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-[#0B3B60]"
+                      onClick={() => {
+                        setUseHeadMobile(false);
+                        setFormData((prev) => ({ ...prev, q36_mobile_number: '' }));
+                      }}
+                      className="px-2.5 py-1.5 bg-white hover:bg-slate-50 border border-blue-300 text-[#0B3B60] text-xs font-bold rounded-lg shadow-2xs active:scale-95 transition-all shrink-0 ml-2"
                     >
-                      + नंबर दर्ज करें
+                      अलग नंबर दर्ज करें
                     </button>
                   </div>
                 ) : (
-                  <input
-                    type="tel"
-                    inputMode="numeric"
-                    maxLength={10}
-                    value={formData.q36_mobile_number}
-                    onChange={(e) => handleMobileChange(e.target.value)}
-                    placeholder="10 अंकों का मोबाइल नंबर दर्ज करें"
-                    className={`w-full px-3 py-2 border rounded-lg text-sm font-mono tracking-wider font-bold bg-white focus:ring-2 focus:ring-[#0B3B60]/20 focus:border-[#0B3B60] ${
-                      errors.q36_mobile_number ? 'border-red-500 bg-red-50' : 'border-slate-300'
-                    }`}
-                  />
+                  <>
+                    {formData.serial_no > 1 && (
+                      <div className="flex items-center justify-between bg-slate-50 p-2 rounded-lg border border-slate-200 mb-1">
+                        <span className="text-[11px] text-slate-600 font-medium">इस सदस्य का अलग व्यक्तिगत मोबाइल नंबर दर्ज करें:</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUseHeadMobile(true);
+                            setFormData((prev) => ({ ...prev, q36_mobile_number: headMobile }));
+                            if (errors.q36_mobile_number) setErrors((prev) => ({ ...prev, q36_mobile_number: undefined }));
+                          }}
+                          className="text-[11px] text-[#0B3B60] font-bold underline hover:text-blue-900"
+                        >
+                          मुखिया का नंबर ही रखें (स्वतः सिंक)
+                        </button>
+                      </div>
+                    )}
+                    {formData.q36_mobile_number === 'नहीं' ? (
+                      <div className="flex items-center justify-between p-2.5 bg-slate-100 border border-slate-300 rounded-xl">
+                        <span className="text-xs font-bold text-slate-700">
+                          मोबाइल नंबर उपलब्ध नहीं है (<strong className="text-slate-900">'नहीं'</strong> दर्ज होगा)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setFormData((prev) => ({ ...prev, q36_mobile_number: '' }))}
+                          className="px-2.5 py-1 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-[#0B3B60]"
+                        >
+                          + नंबर दर्ज करें
+                        </button>
+                      </div>
+                    ) : (
+                      <input
+                        type="tel"
+                        inputMode="numeric"
+                        maxLength={10}
+                        value={formData.q36_mobile_number}
+                        onChange={(e) => handleMobileChange(e.target.value)}
+                        placeholder="10 अंकों का मोबाइल नंबर दर्ज करें"
+                        className={`w-full px-3 py-2 border rounded-lg text-sm font-mono tracking-wider font-bold bg-white focus:ring-2 focus:ring-[#0B3B60]/20 focus:border-[#0B3B60] ${
+                          errors.q36_mobile_number ? 'border-red-500 bg-red-50' : 'border-slate-300'
+                        }`}
+                      />
+                    )}
+                  </>
                 )}
 
                 {(() => {
+                  if (formData.serial_no > 1 && useHeadMobile) return null;
                   const dupMem = findDuplicateHouseholdMobile(formData.q36_mobile_number, householdMembers, formData.serial_no);
                   if (!dupMem) return null;
                   return (
                     <div className="p-2 rounded-lg bg-amber-50 border border-amber-300 text-[11px] text-amber-900 font-semibold flex items-start gap-1.5">
                       <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
                       <span>
-                        सूचना: यह मोबाइल नंबर परिवार में पहले से <strong>क्र. {dupMem.serial_no} ({dupMem.q1_name})</strong> के साथ दर्ज है। आधिकारिक स्व-गणना पोर्टल (se.census.gov.in) पर प्रत्येक सदस्य के लिए अलग नंबर या 'नहीं' आवश्यक होता है।
+                        सूचना: यह मोबाइल नंबर परिवार में पहले से <strong>क्र. {dupMem.serial_no} ({dupMem.q1_name})</strong> के साथ दर्ज है।
                       </span>
                     </div>
                   );
@@ -4839,91 +4930,113 @@ export default function MemberModal({
                     </p>
                   )}
                 </div>
-              ) : null}
-
-              {/* Q.39 भारतीय पासपोर्ट (हो तो संख्या) */}
-              <div className="bg-white p-3.5 rounded-xl border border-slate-200/90 shadow-sm space-y-2">
-                <div className="flex items-center justify-between flex-wrap gap-1.5">
-                  <div>
-                    <label className="block text-xs sm:text-sm font-bold text-slate-900">
-                      प्र. 39 भारतीय पासपोर्ट (हो तो संख्या दर्ज करें)
-                    </label>
-                    <p className="text-[11px] text-slate-500">
-                      आधिकारिक जनगणना निर्देश: यदि व्यक्ति के पास वैध भारतीय पासपोर्ट उपलब्ध है तो 8-वर्णों की संख्या दर्ज करें।
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setFormData((prev) => ({
-                        ...prev,
-                        q39_passport_number: prev.q39_passport_number === 'हाँ (नंबर उपलब्ध नहीं)' ? '' : 'हाँ (नंबर उपलब्ध नहीं)'
-                      }))}
-                      className="text-[11px] text-amber-800 font-bold underline hover:text-amber-950"
-                    >
-                      {formData.q39_passport_number === 'हाँ (नंबर उपलब्ध नहीं)' ? '+ पासपोर्ट दर्ज करें' : 'हाँ (नंबर अभी पास नहीं)'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFormData((prev) => ({
-                        ...prev,
-                        q39_passport_number: prev.q39_passport_number === 'नहीं' ? '' : 'नहीं'
-                      }))}
-                      className="text-[11px] text-[#0B3B60] font-bold underline hover:text-blue-900"
-                    >
-                      {formData.q39_passport_number === 'नहीं' ? '+ पासपोर्ट दर्ज करें' : 'पासपोर्ट उपलब्ध नहीं'}
-                    </button>
-                  </div>
+              ) : (
+                <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200 flex items-center justify-between text-xs text-slate-500">
+                  <span className="font-semibold flex items-center gap-1.5">
+                    <span>🔒</span>
+                    <span>प्र. 38 मतदाता पहचान पत्र (Voter ID): 18 वर्ष से कम आयु — स्वतः 'नहीं' (लागू नहीं)</span>
+                  </span>
+                  <span className="text-[10px] bg-slate-200 text-slate-700 font-bold px-2 py-0.5 rounded">
+                    आयु &lt; 18
+                  </span>
                 </div>
+              )}
 
-                {(formData.q39_passport_number === 'नहीं' || formData.q39_passport_number === 'हाँ (नंबर उपलब्ध नहीं)') ? (
-                  <div className={`flex items-center justify-between p-3 border rounded-xl ${
-                    formData.q39_passport_number === 'हाँ (नंबर उपलब्ध नहीं)' ? 'bg-amber-50 border-amber-300' : 'bg-slate-100 border-slate-300'
-                  }`}>
-                    <div className="flex items-center gap-2">
-                      <span className={`w-2.5 h-2.5 rounded-full ${
-                        formData.q39_passport_number === 'हाँ (नंबर उपलब्ध नहीं)' ? 'bg-amber-500' : 'bg-slate-400'
-                      }`} />
-                      <span className="text-xs sm:text-sm font-bold text-slate-700">
-                        {formData.q39_passport_number === 'हाँ (नंबर उपलब्ध नहीं)'
-                          ? <>पासपोर्ट बना है (<strong className="text-amber-900">'हाँ'</strong>), पर संख्या अभी उपलब्ध नहीं है</>
-                          : <>पासपोर्ट उपलब्ध नहीं है (प्रपत्र में <strong className="text-slate-900">'नहीं'</strong> दर्ज होगा)</>}
-                      </span>
+              {/* Q.39 भारतीय पासपोर्ट (18+ वर्ष) */}
+              {age >= 18 ? (
+                <div className="bg-white p-3.5 rounded-xl border border-slate-200/90 shadow-sm space-y-2">
+                  <div className="flex items-center justify-between flex-wrap gap-1.5">
+                    <div>
+                      <label className="block text-xs sm:text-sm font-bold text-slate-900">
+                        प्र. 39 भारतीय पासपोर्ट (हो तो संख्या दर्ज करें - 18 वर्ष+)
+                      </label>
+                      <p className="text-[11px] text-slate-500">
+                        आधिकारिक जनगणना निर्देश: यदि व्यक्ति के पास वैध भारतीय पासपोर्ट उपलब्ध है तो 8-वर्णों की संख्या दर्ज करें।
+                      </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setFormData((prev) => ({ ...prev, q39_passport_number: '' }))}
-                      className="px-3 py-1 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-[#0B3B60] shadow-xs active:scale-95 transition-all shrink-0 ml-2"
-                    >
-                      + संख्या दर्ज करें
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setFormData((prev) => ({
+                          ...prev,
+                          q39_passport_number: prev.q39_passport_number === 'हाँ (नंबर उपलब्ध नहीं)' ? '' : 'हाँ (नंबर उपलब्ध नहीं)'
+                        }))}
+                        className="text-[11px] text-amber-800 font-bold underline hover:text-amber-950"
+                      >
+                        {formData.q39_passport_number === 'हाँ (नंबर उपलब्ध नहीं)' ? '+ पासपोर्ट दर्ज करें' : 'हाँ (नंबर अभी पास नहीं)'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFormData((prev) => ({
+                          ...prev,
+                          q39_passport_number: prev.q39_passport_number === 'नहीं' ? '' : 'नहीं'
+                        }))}
+                        className="text-[11px] text-[#0B3B60] font-bold underline hover:text-blue-900"
+                      >
+                        {formData.q39_passport_number === 'नहीं' ? '+ पासपोर्ट दर्ज करें' : 'पासपोर्ट उपलब्ध नहीं'}
+                      </button>
+                    </div>
                   </div>
-                ) : (
-                  <input
-                    type="text"
-                    maxLength={8}
-                    value={formData.q39_passport_number || ''}
-                    onChange={(e) => handlePassportChange(e.target.value)}
-                    placeholder="उदा. Z1234567 (1 अक्षर + 7 अंक)"
-                    className={`w-full px-3 py-2.5 border rounded-xl text-xs sm:text-sm font-mono uppercase font-black bg-white focus:ring-2 focus:ring-[#0B3B60]/20 focus:border-[#0B3B60] tracking-widest ${
-                      errors.q39_passport_number ? 'border-red-500 bg-red-50' : 'border-slate-300'
-                    }`}
-                  />
-                )}
 
-                {errors.q39_passport_number && (
-                  <p className="text-[11px] font-semibold text-red-600 flex items-center gap-1">
-                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                    <span>{errors.q39_passport_number}</span>
-                  </p>
-                )}
-              </div>
+                  {(formData.q39_passport_number === 'नहीं' || formData.q39_passport_number === 'हाँ (नंबर उपलब्ध नहीं)') ? (
+                    <div className={`flex items-center justify-between p-3 border rounded-xl ${
+                      formData.q39_passport_number === 'हाँ (नंबर उपलब्ध नहीं)' ? 'bg-amber-50 border-amber-300' : 'bg-slate-100 border-slate-300'
+                    }`}>
+                      <div className="flex items-center gap-2">
+                        <span className={`w-2.5 h-2.5 rounded-full ${
+                          formData.q39_passport_number === 'हाँ (नंबर उपलब्ध नहीं)' ? 'bg-amber-500' : 'bg-slate-400'
+                        }`} />
+                        <span className="text-xs sm:text-sm font-bold text-slate-700">
+                          {formData.q39_passport_number === 'हाँ (नंबर उपलब्ध नहीं)'
+                            ? <>पासपोर्ट बना है (<strong className="text-amber-900">'हाँ'</strong>), पर संख्या अभी उपलब्ध नहीं है</>
+                            : <>पासपोर्ट उपलब्ध नहीं है (प्रपत्र में <strong className="text-slate-900">'नहीं'</strong> दर्ज होगा)</>}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFormData((prev) => ({ ...prev, q39_passport_number: '' }))}
+                        className="px-3 py-1 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-[#0B3B60] shadow-xs active:scale-95 transition-all shrink-0 ml-2"
+                      >
+                        + संख्या दर्ज करें
+                      </button>
+                    </div>
+                  ) : (
+                    <input
+                      type="text"
+                      maxLength={8}
+                      value={formData.q39_passport_number || ''}
+                      onChange={(e) => handlePassportChange(e.target.value)}
+                      placeholder="उदा. Z1234567 (1 अक्षर + 7 अंक)"
+                      className={`w-full px-3 py-2.5 border rounded-xl text-xs sm:text-sm font-mono uppercase font-black bg-white focus:ring-2 focus:ring-[#0B3B60]/20 focus:border-[#0B3B60] tracking-widest ${
+                        errors.q39_passport_number ? 'border-red-500 bg-red-50' : 'border-slate-300'
+                      }`}
+                    />
+                  )}
 
-              {/* Q.40 ड्राइविंग लाइसेंस (16+ वर्ष) */}
-              {age >= 16 ? (
+                  {errors.q39_passport_number && (
+                    <p className="text-[11px] font-semibold text-red-600 flex items-center gap-1">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{errors.q39_passport_number}</span>
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200 flex items-center justify-between text-xs text-slate-500">
+                  <span className="font-semibold flex items-center gap-1.5">
+                    <span>🔒</span>
+                    <span>प्र. 39 भारतीय पासपोर्ट: 18 वर्ष से कम आयु — स्वतः 'नहीं' (लागू नहीं)</span>
+                  </span>
+                  <span className="text-[10px] bg-slate-200 text-slate-700 font-bold px-2 py-0.5 rounded">
+                    आयु &lt; 18
+                  </span>
+                </div>
+              )}
+
+              {/* Q.40 ड्राइविंग लाइसेंस (18+ वर्ष) */}
+              {age >= 18 ? (
                 <div className="bg-white p-3.5 rounded-xl border border-slate-200/90 shadow-sm">
                   <label className="block text-xs sm:text-sm font-bold text-slate-900 mb-1.5">
-                    प्र. 40 ड्राइविंग लाइसेंस (16 वर्ष+)
+                    प्र. 40 ड्राइविंग लाइसेंस (18 वर्ष+)
                   </label>
                   <div className="grid grid-cols-2 gap-2">
                     <button
@@ -4950,7 +5063,17 @@ export default function MemberModal({
                     </button>
                   </div>
                 </div>
-              ) : null}
+              ) : (
+                <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200 flex items-center justify-between text-xs text-slate-500">
+                  <span className="font-semibold flex items-center gap-1.5">
+                    <span>🔒</span>
+                    <span>प्र. 40 ड्राइविंग लाइसेंस: 18 वर्ष से कम आयु — स्वतः '2 - नहीं' (लागू नहीं)</span>
+                  </span>
+                  <span className="text-[10px] bg-slate-200 text-slate-700 font-bold px-2 py-0.5 rounded">
+                    आयु &lt; 18
+                  </span>
+                </div>
+              )}
             </div>
           )}
 

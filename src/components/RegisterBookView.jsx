@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, memo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, memo } from 'react';
 import { 
   ArrowLeft, 
   Printer, 
@@ -20,10 +20,15 @@ import {
   Check,
   Lock,
   ExternalLink,
-  AlertTriangle
+  AlertTriangle,
+  Download,
+  FileDown,
+  Loader2
 } from 'lucide-react';
 import { db } from '../db/db';
 import { syncPendingData } from '../db/supabase';
+import { generatePanjikaPdf } from '../utils/panjikaPdfGenerator';
+import { CompactHouseholdSheet } from './CompactHouseholdSheet';
 import {
   RELATIONSHIP_CODES,
   GENDER_CODES,
@@ -823,6 +828,14 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
   const [isSavingSlug, setIsSavingSlug] = useState(false);
   const [slugSavedMsg, setSlugSavedMsg] = useState('');
 
+  // Concise PDF generation & Layout states
+  const [sheetLayout, setSheetLayout] = useState('compact'); // 'compact' (1 page/family) or 'detailed' (2 pages: Side A & B)
+  const [isPdfGenerating, setIsPdfGenerating] = useState(false);
+  const [pdfProgress, setPdfProgress] = useState({ current: 0, total: 0, percent: 0, statusText: '' });
+  const [isPdfMenuOpen, setIsPdfMenuOpen] = useState(false);
+  const [pdfSuccessMsg, setPdfSuccessMsg] = useState('');
+  const cancelPdfRef = useRef({ isCancelled: false });
+
   useEffect(() => {
     if (settings?.register_share_slug) {
       setShareSlug(settings.register_share_slug);
@@ -872,6 +885,52 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
     } finally {
       setIsSavingSlug(false);
     }
+  };
+
+  const handleDownloadPdf = async (targetType = 'all') => {
+    setIsPdfMenuOpen(false);
+    if (filtered.length === 0) return;
+
+    const targetHouseholds = (targetType === 'single' && viewMode === 'book')
+      ? [filtered[activeBookIndex]]
+      : filtered;
+
+    cancelPdfRef.current = { isCancelled: false };
+    setIsPdfGenerating(true);
+    setPdfProgress({
+      current: 0,
+      total: targetHouseholds.length,
+      percent: 0,
+      householdName: targetHouseholds[0]?.head_name || '',
+      statusText: 'PDF तैयार करने की प्रक्रिया प्रारंभ हो रही है...'
+    });
+
+    try {
+      const result = await generatePanjikaPdf({
+        households: targetHouseholds,
+        membersMap,
+        settings,
+        cancelToken: cancelPdfRef.current,
+        onProgress: (p) => setPdfProgress(p)
+      });
+
+      if (result && result.success) {
+        setPdfSuccessMsg(`पंजिका PDF सफलतापूर्वक डाउनलोड हुई! (${result.totalPages} पृष्ठ) ✓`);
+        setTimeout(() => setPdfSuccessMsg(''), 4500);
+      }
+    } catch (err) {
+      console.error('PDF generation error:', err);
+      alert('PDF तैयार करने में त्रुटि: ' + (err.message || 'अज्ञात समस्या'));
+    } finally {
+      setIsPdfGenerating(false);
+    }
+  };
+
+  const handleCancelPdf = () => {
+    if (cancelPdfRef.current) {
+      cancelPdfRef.current.isCancelled = true;
+    }
+    setIsPdfGenerating(false);
   };
 
   useEffect(() => {
@@ -1059,33 +1118,64 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
               </select>
             </div>
 
-            {/* Side Selector (Side A / Side B / Both) */}
+            {/* Layout Mode Toggle: Compact (1 Page/Family) vs Detailed (2 Pages: Side A & B) */}
             <div className="bg-[#072F5F] p-0.5 rounded-xl border border-white/20 flex items-center text-xs font-bold">
               <button
-                onClick={() => setViewSide('A')}
-                className={`px-2.5 py-1 rounded-lg transition-all ${
-                  viewSide === 'A' ? 'bg-amber-400 text-slate-950 font-black shadow-xs' : 'text-slate-200 hover:text-white'
+                type="button"
+                onClick={() => setSheetLayout('compact')}
+                className={`px-2.5 py-1 rounded-lg transition-all flex items-center gap-1 ${
+                  sheetLayout === 'compact'
+                    ? 'bg-amber-400 text-slate-950 font-black shadow-xs'
+                    : 'text-slate-200 hover:text-white'
                 }`}
+                title="1 पृष्ठ प्रति परिवार — कागज़ बचत प्रारूप"
               >
-                साइड A
+                <span>📄 संक्षिप्त (1 पृष्ठ)</span>
+                <span className="text-[9px] bg-emerald-700 text-white font-black px-1 rounded">50% बचत</span>
               </button>
               <button
-                onClick={() => setViewSide('B')}
+                type="button"
+                onClick={() => setSheetLayout('detailed')}
                 className={`px-2.5 py-1 rounded-lg transition-all ${
-                  viewSide === 'B' ? 'bg-amber-400 text-slate-950 font-black shadow-xs' : 'text-slate-200 hover:text-white'
+                  sheetLayout === 'detailed'
+                    ? 'bg-amber-400 text-slate-950 font-black shadow-xs'
+                    : 'text-slate-200 hover:text-white'
                 }`}
+                title="पारंपरिक 2-पृष्ठ प्रारूप (साइड A + साइड B अलग-अलग)"
               >
-                साइड B
-              </button>
-              <button
-                onClick={() => setViewSide('BOTH')}
-                className={`px-2.5 py-1 rounded-lg transition-all ${
-                  viewSide === 'BOTH' ? 'bg-amber-400 text-slate-950 font-black shadow-xs' : 'text-slate-200 hover:text-white'
-                }`}
-              >
-                दोनों साइड (A+B)
+                📑 विस्तृत (2 पृष्ठ)
               </button>
             </div>
+
+            {/* Side Selector (Side A / Side B / Both) - Only shown in Detailed mode */}
+            {sheetLayout === 'detailed' && (
+              <div className="bg-[#072F5F] p-0.5 rounded-xl border border-white/20 flex items-center text-xs font-bold">
+                <button
+                  onClick={() => setViewSide('A')}
+                  className={`px-2 py-1 rounded-lg transition-all ${
+                    viewSide === 'A' ? 'bg-amber-400 text-slate-950 font-black shadow-xs' : 'text-slate-200 hover:text-white'
+                  }`}
+                >
+                  साइड A
+                </button>
+                <button
+                  onClick={() => setViewSide('B')}
+                  className={`px-2 py-1 rounded-lg transition-all ${
+                    viewSide === 'B' ? 'bg-amber-400 text-slate-950 font-black shadow-xs' : 'text-slate-200 hover:text-white'
+                  }`}
+                >
+                  साइड B
+                </button>
+                <button
+                  onClick={() => setViewSide('BOTH')}
+                  className={`px-2 py-1 rounded-lg transition-all ${
+                    viewSide === 'BOTH' ? 'bg-amber-400 text-slate-950 font-black shadow-xs' : 'text-slate-200 hover:text-white'
+                  }`}
+                >
+                  दोनों (A+B)
+                </button>
+              </div>
+            )}
 
             {/* View Mode (Continuous vs Single Page Flip) */}
             <div className="bg-[#072F5F] p-0.5 rounded-xl border border-white/20 hidden md:flex items-center text-xs font-bold">
@@ -1109,6 +1199,67 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
               </button>
             </div>
 
+            {/* PDF Generation Download Button & Menu */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setIsPdfMenuOpen((prev) => !prev)}
+                disabled={isPdfGenerating || filtered.length === 0}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-red-600 to-rose-700 hover:from-red-500 hover:to-rose-600 text-white font-black text-xs sm:text-sm shadow-md transition-all active:scale-95 border border-red-400 disabled:opacity-50"
+                title="डाउनलोड योग्य पंजिका PDF संकलित करें"
+              >
+                {isPdfGenerating ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin text-white" />
+                    <span>PDF तैयार हो रही है...</span>
+                  </>
+                ) : (
+                  <>
+                    <FileDown className="w-4 h-4 text-white" />
+                    <span>📄 PDF डाउनलोड</span>
+                  </>
+                )}
+              </button>
+
+              {isPdfMenuOpen && (
+                <div className="absolute right-0 top-full mt-1.5 w-64 bg-white rounded-xl shadow-2xl border border-slate-200 py-1.5 z-50 text-slate-800 text-xs font-bold animate-in fade-in zoom-in-95">
+                  <div className="px-3 py-1.5 text-[10px] uppercase tracking-wider text-slate-500 border-b border-slate-100 flex items-center justify-between">
+                    <span>PDF डाउनलोड विकल्प</span>
+                    <span className="text-emerald-700 font-black">1 पृष्ठ प्रति परिवार</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadPdf('all')}
+                    className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center justify-between gap-2 transition-colors"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <Download className="w-4 h-4 text-red-600 shrink-0" />
+                      <span>सभी {filtered.length} परिवारों की PDF</span>
+                    </span>
+                    <span className="text-[10px] bg-red-100 text-red-800 px-1.5 py-0.5 rounded font-black shrink-0">
+                      पूर्ण पंजिका
+                    </span>
+                  </button>
+
+                  {viewMode === 'book' && (
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadPdf('single')}
+                      className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center justify-between gap-2 border-t border-slate-100 transition-colors"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <FileText className="w-4 h-4 text-blue-600 shrink-0" />
+                        <span className="truncate">केवल वर्तमान परिवार (#{activeBookIndex + 1})</span>
+                      </span>
+                      <span className="text-[10px] bg-blue-100 text-blue-800 px-1.5 py-0.5 rounded font-black shrink-0">
+                        1 पृष्ठ
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
             {/* Share Read-Only Link (Only for Unlocked Enumerator) */}
             {!isReadOnly && (
               <button
@@ -1118,7 +1269,7 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
                 title="सुरक्षित शेयर लिंक (Share Read-Only Register)"
               >
                 <Share2 className="w-4 h-4" />
-                <span>शेयर लिंक</span>
+                <span className="hidden sm:inline">शेयर</span> <span>लिंक</span>
               </button>
             )}
 
@@ -1200,12 +1351,36 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
             )}
           </div>
         ) : viewMode === 'book' ? (
-          /* Book Mode: Show current single family in full continuous serialization */
+          /* Book Mode: Show current single family */
           <div className="space-y-4">
             {(() => {
               const h = filtered[activeBookIndex];
               if (!h) return null;
               const mems = membersMap[h.local_id] || [];
+
+              if (sheetLayout === 'compact') {
+                const chunks = [];
+                if (mems.length === 0) chunks.push([]);
+                else {
+                  for (let i = 0; i < mems.length; i += 8) {
+                    chunks.push(mems.slice(i, i + 8));
+                  }
+                }
+                return (
+                  <div key={h.local_id} className="space-y-4">
+                    {chunks.map((chunk, cIdx) => (
+                      <CompactHouseholdSheet
+                        key={`${h.local_id}_chunk_${cIdx}`}
+                        household={h}
+                        members={chunk}
+                        settings={settings}
+                        chunkIndex={cIdx}
+                        totalChunks={chunks.length}
+                      />
+                    ))}
+                  </div>
+                );
+              }
 
               return (
                 <div key={h.local_id} className="space-y-4">
@@ -1264,21 +1439,45 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
                     </span>
                   </div>
 
-                  {(viewSide === 'A' || viewSide === 'BOTH') && (
-                    <HouseholdProformaSheet
-                      household={h}
-                      members={mems}
-                      settings={settings}
-                      side="A"
-                    />
-                  )}
-                  {(viewSide === 'B' || viewSide === 'BOTH') && (
-                    <HouseholdProformaSheet
-                      household={h}
-                      members={mems}
-                      settings={settings}
-                      side="B"
-                    />
+                  {sheetLayout === 'compact' ? (
+                    (() => {
+                      const chunks = [];
+                      if (mems.length === 0) chunks.push([]);
+                      else {
+                        for (let i = 0; i < mems.length; i += 8) {
+                          chunks.push(mems.slice(i, i + 8));
+                        }
+                      }
+                      return chunks.map((chunk, cIdx) => (
+                        <CompactHouseholdSheet
+                          key={`${h.local_id}_chunk_${cIdx}`}
+                          household={h}
+                          members={chunk}
+                          settings={settings}
+                          chunkIndex={cIdx}
+                          totalChunks={chunks.length}
+                        />
+                      ));
+                    })()
+                  ) : (
+                    <>
+                      {(viewSide === 'A' || viewSide === 'BOTH') && (
+                        <HouseholdProformaSheet
+                          household={h}
+                          members={mems}
+                          settings={settings}
+                          side="A"
+                        />
+                      )}
+                      {(viewSide === 'B' || viewSide === 'BOTH') && (
+                        <HouseholdProformaSheet
+                          household={h}
+                          members={mems}
+                          settings={settings}
+                          side="B"
+                        />
+                      )}
+                    </>
                   )}
                 </div>
               );
@@ -1434,11 +1633,73 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
         </div>
       )}
 
+      {/* ── PDF GENERATION PROGRESS MODAL ── */}
+      {isPdfGenerating && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 p-6 w-full max-w-md text-center space-y-4 animate-in fade-in zoom-in-95">
+            <div className="w-16 h-16 bg-red-100 text-red-600 rounded-full flex items-center justify-center mx-auto shadow-inner">
+              <FileDown className="w-8 h-8 animate-bounce" />
+            </div>
+
+            <div>
+              <h3 className="text-lg font-black text-slate-900 leading-tight">
+                पंजिका PDF तैयार की जा रही है...
+              </h3>
+              <p className="text-xs text-slate-500 mt-1">
+                उच्च गुणवत्ता (300 DPI) आधिकारिक 1-पृष्ठ संक्षिप्त प्रारूप
+              </p>
+            </div>
+
+            {/* Progress Bar */}
+            <div className="space-y-1.5 text-left">
+              <div className="flex items-center justify-between text-xs font-black">
+                <span className="text-[#0B3B60]">
+                  {pdfProgress.statusText || 'प्रक्रिया जारी है...'}
+                </span>
+                <span className="text-red-700 font-mono">
+                  {pdfProgress.percent || 0}%
+                </span>
+              </div>
+              <div className="w-full h-3 bg-slate-200 rounded-full overflow-hidden p-0.5 border border-slate-300">
+                <div
+                  className="h-full bg-gradient-to-r from-red-600 via-rose-500 to-emerald-500 rounded-full transition-all duration-200 shadow-sm"
+                  style={{ width: `${Math.max(5, pdfProgress.percent || 0)}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <span>परिवार: <strong>{pdfProgress.householdName || '—'}</strong></span>
+                <span>पृष्ठ {pdfProgress.current || 0} / {pdfProgress.total || 0}</span>
+              </div>
+            </div>
+
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-[11.5px] text-amber-900 text-left">
+              💡 <strong>नोट:</strong> संपूर्ण पंजिका के दोनों प्रपत्र (Side A + Side B) प्रति परिवार केवल 1 पृष्ठ पर संकलित हो रहे हैं। कृपया कुछ क्षण प्रतीक्षा करें।
+            </div>
+
+            <button
+              type="button"
+              onClick={handleCancelPdf}
+              className="px-5 py-2 border border-slate-300 hover:bg-slate-100 text-slate-700 rounded-xl text-xs font-bold transition-all active:scale-95"
+            >
+              रद्द करें (Cancel)
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ── PDF SUCCESS NOTIFICATION TOAST ── */}
+      {pdfSuccessMsg && (
+        <div className="fixed bottom-6 right-6 z-50 bg-emerald-700 text-white px-4 py-3 rounded-2xl shadow-2xl border border-emerald-500 flex items-center gap-3 animate-in slide-in-from-bottom-5">
+          <CheckCircle2 className="w-5 h-5 text-emerald-300 shrink-0" />
+          <span className="text-xs sm:text-sm font-black">{pdfSuccessMsg}</span>
+        </div>
+      )}
+
       {/* ── Print Specific CSS (Guaranteed Landscape on A4) ── */}
       <style>{`
         @page {
           size: A4 landscape;
-          margin: 6mm;
+          margin: 4mm;
         }
         @media print {
           html, body {
@@ -1447,13 +1708,14 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
           }
-          .proforma-sheet {
+          .proforma-sheet,
+          .compact-proforma-sheet {
             page-break-after: always;
             break-after: page;
             page-break-inside: avoid;
             break-inside: avoid;
             margin-bottom: 0 !important;
-            border-width: 2px !important;
+            border-width: 1px !important;
             border-color: black !important;
             width: 100% !important;
             max-width: none !important;

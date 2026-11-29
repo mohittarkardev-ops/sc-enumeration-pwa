@@ -301,6 +301,19 @@ export default function HouseholdEntry({
       updated.push(memberData);
     }
 
+    // If Head member was added/updated with a mobile number, sync it to members who don't have custom mobile
+    if (activeMemberIndex === 0 || (updated.length > 0 && Number(memberData.serial_no) === 1)) {
+      const headMob = memberData.q36_mobile_number || '';
+      if (headMob) {
+        updated = updated.map((m, idx) => {
+          if (idx > 0 && !m.has_custom_mobile) {
+            return { ...m, q36_mobile_number: headMob };
+          }
+          return m;
+        });
+      }
+    }
+
     // Auto-resolve family relationships intelligently:
     const resolved = resolveFamilyRelationships(updated);
     setMembers(resolved);
@@ -332,6 +345,19 @@ export default function HouseholdEntry({
       updated[activeMemberIndex] = memberWithId;
     } else {
       updated.push(memberWithId);
+    }
+
+    // If Head member was added/updated with a mobile number, sync it to members who don't have custom mobile
+    if (activeMemberIndex === 0 || Number(memberData.serial_no) === 1) {
+      const headMob = memberData.q36_mobile_number || '';
+      if (headMob) {
+        updated = updated.map((m, idx) => {
+          if (idx > 0 && !m.has_custom_mobile) {
+            return { ...m, q36_mobile_number: headMob };
+          }
+          return m;
+        });
+      }
     }
 
     const resolved = resolveFamilyRelationships(updated);
@@ -551,6 +577,12 @@ export default function HouseholdEntry({
       const finalCasteName = sharedDirty.casteName ? hhCasteName : (mem.q10c_caste_name || hhCasteName);
       const finalMotherTongue = sharedDirty.motherTongue ? hhMotherTongue : (mem.q14a_mother_tongue || hhMotherTongue);
 
+      const headMobile = head ? (head.q36_mobile_number || '') : '';
+      const memAge = Number(mem.q4b_age) || 0;
+      const finalMobile = (idx === 0 || mem.has_custom_mobile)
+        ? (mem.q36_mobile_number || '')
+        : (headMobile || mem.q36_mobile_number || '');
+
       return sanitizeForPostgres({
         ...mem,
         local_id: memberLocalId,
@@ -562,6 +594,10 @@ export default function HouseholdEntry({
         q10b_st: finalSocialCat === 2 ? 1 : 2,
         q10c_caste_name: finalCasteName,
         q14a_mother_tongue: finalMotherTongue,
+        q36_mobile_number: finalMobile,
+        q38_voter_id_epic: memAge < 18 ? '' : (mem.q38_voter_id_epic || ''),
+        q39_passport_number: memAge < 18 ? '' : (mem.q39_passport_number || ''),
+        q40_driving_license: memAge < 18 ? 2 : (Number(mem.q40_driving_license) || 2),
         sync_status: 'pending',
         created_at: mem.created_at || nowIso,
         updated_at: nowIso
