@@ -23,7 +23,8 @@ import {
   AlertTriangle,
   Download,
   FileDown,
-  Loader2
+  Loader2,
+  RotateCw
 } from 'lucide-react';
 import { db } from '../db/db';
 import { syncPendingData } from '../db/supabase';
@@ -933,6 +934,28 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
     setIsPdfGenerating(false);
   };
 
+  const handleClearCacheAndReload = async () => {
+    if (window.confirm('क्या आप नवीनतम अपडेट लोड करना चाहते हैं? इससे ब्राउज़र का पुराना कैश रीसेट होकर ताज़ा कोड लोड होगा।')) {
+      try {
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          for (const reg of regs) {
+            await reg.unregister();
+          }
+        }
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          for (const k of keys) {
+            await caches.delete(k);
+          }
+        }
+      } catch (e) {
+        console.warn('Cache clearing error:', e);
+      }
+      window.location.reload(true);
+    }
+  };
+
   useEffect(() => {
     const load = async () => {
       setLoading(true);
@@ -1272,6 +1295,17 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
                 <span className="hidden sm:inline">शेयर</span> <span>लिंक</span>
               </button>
             )}
+
+            {/* Clear Cache & Force Reload Button */}
+            <button
+              type="button"
+              onClick={handleClearCacheAndReload}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-xs shadow-md transition-all active:scale-95 border border-sky-400"
+              title="पुराना कैश साफ़ कर नवीनतम वर्ज़न लोड करें (Force Update)"
+            >
+              <RotateCw className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">नया</span> <span>अपडेट</span>
+            </button>
 
             {/* Print Official Schedule */}
             <button
@@ -1708,8 +1742,7 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
           }
-          .proforma-sheet,
-          .compact-proforma-sheet {
+          .proforma-sheet {
             page-break-after: always;
             break-after: page;
             page-break-inside: avoid;
@@ -1719,6 +1752,22 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
             border-color: black !important;
             width: 100% !important;
             max-width: none !important;
+          }
+          .compact-proforma-sheet {
+            page-break-after: always !important;
+            break-after: page !important;
+            page-break-inside: avoid !important;
+            break-inside: avoid !important;
+            margin-bottom: 0 !important;
+            border: 1.5px solid black !important;
+            width: 100% !important;
+            min-width: 0 !important;
+            max-width: 100% !important;
+            height: auto !important;
+            min-height: 0 !important;
+            max-height: none !important;
+            padding: 3mm 4mm !important;
+            box-sizing: border-box !important;
           }
         }
       `}</style>

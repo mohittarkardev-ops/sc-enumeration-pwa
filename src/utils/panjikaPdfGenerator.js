@@ -62,8 +62,10 @@ export async function generatePanjikaPdf({
   const totalPages = renderQueue.length;
 
   // Ensure all web fonts (Noto Sans Devanagari, Hind, JetBrains Mono) are fully loaded
-  if (document && document.fonts) {
-    await document.fonts.ready;
+  if (typeof document !== 'undefined' && document.fonts) {
+    try {
+      await document.fonts.ready;
+    } catch (_) {}
   }
 
   // Create isolated container placed at normal screen coordinates (0, 0)
@@ -74,11 +76,17 @@ export async function generatePanjikaPdf({
   hostDiv.style.left = '0px';
   hostDiv.style.top = '0px';
   hostDiv.style.width = '1360px';
+  hostDiv.style.minWidth = '1360px';
+  hostDiv.style.maxWidth = '1360px';
   hostDiv.style.height = '962px';
+  hostDiv.style.minHeight = '962px';
+  hostDiv.style.maxHeight = '962px';
   hostDiv.style.background = '#ffffff';
   hostDiv.style.zIndex = '40';
   hostDiv.style.overflow = 'hidden';
   hostDiv.style.pointerEvents = 'none';
+  hostDiv.style.margin = '0';
+  hostDiv.style.padding = '0';
   document.body.appendChild(hostDiv);
 
   const root = createRoot(hostDiv);
@@ -121,8 +129,10 @@ export async function generatePanjikaPdf({
             totalChunks: item.totalChunks
           })
         );
-        // Wait for fonts & DOM layout stabilization
-        setTimeout(resolve, 140);
+        // Wait for React concurrent layout & web fonts stabilization
+        requestAnimationFrame(() => {
+          setTimeout(resolve, 200);
+        });
       });
 
       const sheetElement = hostDiv.firstElementChild;
@@ -139,7 +149,11 @@ export async function generatePanjikaPdf({
         width: 1360,
         height: 962,
         windowWidth: 1360,
-        windowHeight: 962
+        windowHeight: 962,
+        scrollX: 0,
+        scrollY: 0,
+        x: 0,
+        y: 0
       });
 
       // Convert canvas to lossless PNG for pristine typography & borders
