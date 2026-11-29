@@ -62,11 +62,11 @@ export function DigitBoxes({
         border: '1px solid #334155',
         borderRadius: '2px',
         backgroundColor: '#ffffff',
-        padding: '0px 5px 4px 5px',
+        padding: '0px 5px 6px 5px',
         fontFamily: "'JetBrains Mono', 'Consolas', monospace",
         fontSize: `${fontSize}px`,
         fontWeight: 800,
-        lineHeight: 1.05,
+        lineHeight: 1.0,
         color: '#000000',
         verticalAlign: 'middle',
         ...style
@@ -93,13 +93,13 @@ export function SingleBox({ value, emptyDash = true, style = {} }) {
         border: '1px solid #334155',
         borderRadius: '2px',
         backgroundColor: '#ffffff',
-        padding: '0px 5px 4px 5px',
+        padding: '0px 5px 6px 5px',
         minWidth: '18px',
         textAlign: 'center',
         fontFamily: "'JetBrains Mono', 'Consolas', monospace",
         fontSize: '10.5px',
         fontWeight: 800,
-        lineHeight: 1.05,
+        lineHeight: 1.0,
         color: '#000000',
         verticalAlign: 'middle',
         ...style
@@ -225,7 +225,7 @@ export const CompactHouseholdSheet = memo(function CompactHouseholdSheet({
           <div style={{ width: '22%', textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
             <span style={{
               display: 'inline-block',
-              padding: '1px 8px 5px 8px',
+              padding: '0px 8px 7px 8px',
               borderRadius: '4px',
               fontSize: '10px',
               fontWeight: 900,
@@ -249,7 +249,7 @@ export const CompactHouseholdSheet = memo(function CompactHouseholdSheet({
           marginTop: '6px',
           backgroundColor: isDraft ? '#fff1f2' : '#f8fafc',
           border: isDraft ? '1.5px solid #f87171' : '1.5px solid #475569',
-          padding: '2px 8px 5px 8px',
+          padding: '1px 8px 7px 8px',
           fontSize: '11px',
           display: 'flex',
           alignItems: 'center',
@@ -321,7 +321,7 @@ export const CompactHouseholdSheet = memo(function CompactHouseholdSheet({
           justifyContent: 'space-between',
           backgroundColor: '#0f172a',
           color: '#ffffff',
-          padding: '2px 8px 5px 8px',
+          padding: '1px 8px 7px 8px',
           fontSize: '11px',
           fontWeight: 900,
           letterSpacing: '0.3px'
@@ -515,9 +515,9 @@ export const CompactHouseholdSheet = memo(function CompactHouseholdSheet({
                     {/* Q.15 Literacy */}
                     <td style={{ borderRight: '1px solid #64748b', padding: '2px', whiteSpace: 'nowrap' }}>
                       <span style={{ fontSize: '9.5px', fontWeight: 800 }}>क:</span>
-                      <SingleBox value={m.q15a_literacy} style={{ padding: '0px 3px 3px 3px', minWidth: '14px', fontSize: '9.5px', marginRight: '3px' }} />
+                      <SingleBox value={m.q15a_literacy} style={{ padding: '0px 3px 5px 3px', minWidth: '14px', fontSize: '9.5px', marginRight: '3px' }} />
                       <span style={{ fontSize: '9.5px', fontWeight: 800 }}>ख:</span>
-                      <SingleBox value={m.q15b_digital_literate} style={{ padding: '0px 3px 3px 3px', minWidth: '14px', fontSize: '9.5px' }} />
+                      <SingleBox value={m.q15b_digital_literate} style={{ padding: '0px 3px 5px 3px', minWidth: '14px', fontSize: '9.5px' }} />
                     </td>
 
                     {/* Q.16 Education Status */}
@@ -550,7 +550,7 @@ export const CompactHouseholdSheet = memo(function CompactHouseholdSheet({
           justifyContent: 'space-between',
           backgroundColor: '#0f172a',
           color: '#ffffff',
-          padding: '2px 8px 5px 8px',
+          padding: '1px 8px 7px 8px',
           fontSize: '11px',
           fontWeight: 900,
           letterSpacing: '0.3px'
