@@ -78,12 +78,11 @@ export async function generatePanjikaPdf({
   hostDiv.style.width = '1360px';
   hostDiv.style.minWidth = '1360px';
   hostDiv.style.maxWidth = '1360px';
-  hostDiv.style.height = '962px';
+  hostDiv.style.height = 'auto';
   hostDiv.style.minHeight = '962px';
-  hostDiv.style.maxHeight = '962px';
   hostDiv.style.background = '#ffffff';
   hostDiv.style.zIndex = '40';
-  hostDiv.style.overflow = 'hidden';
+  hostDiv.style.overflow = 'visible';
   hostDiv.style.pointerEvents = 'none';
   hostDiv.style.margin = '0';
   hostDiv.style.padding = '0';
@@ -140,6 +139,8 @@ export async function generatePanjikaPdf({
         throw new Error('Rendering error: compact sheet element not found in host container.');
       }
 
+      const actualHeight = Math.max(962, sheetElement.offsetHeight || 962);
+
       // Capture exact pixel rendering via html2canvas (retina scale: 2 for ultra-crisp Devanagari text)
       const canvas = await html2canvas(sheetElement, {
         scale: 2,
@@ -147,9 +148,9 @@ export async function generatePanjikaPdf({
         logging: false,
         backgroundColor: '#ffffff',
         width: 1360,
-        height: 962,
+        height: actualHeight,
         windowWidth: 1360,
-        windowHeight: 962,
+        windowHeight: actualHeight,
         scrollX: 0,
         scrollY: 0,
         x: 0,
@@ -163,8 +164,22 @@ export async function generatePanjikaPdf({
         pdf.addPage([297, 210], 'landscape');
       }
 
-      // Add full bleed into A4 landscape page (297mm × 210mm) with high quality resampling
-      pdf.addImage(imgData, 'PNG', 0, 0, 297, 210, undefined, 'SLOW');
+      // Fit proportionally inside A4 landscape (297mm × 210mm) without ever clipping Side B or Footer
+      const pageRatio = 297 / 210;
+      const sheetRatio = 1360 / actualHeight;
+      let renderW = 297;
+      let renderH = 210;
+      let offsetX = 0;
+      if (sheetRatio < pageRatio) {
+        renderH = 210;
+        renderW = 210 * sheetRatio;
+        offsetX = (297 - renderW) / 2;
+      } else {
+        renderW = 297;
+        renderH = 297 / sheetRatio;
+      }
+
+      pdf.addImage(imgData, 'PNG', offsetX, 0, renderW, renderH, undefined, 'SLOW');
     }
 
     // Determine filename

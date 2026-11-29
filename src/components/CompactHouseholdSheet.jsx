@@ -17,152 +17,119 @@ import {
 import { formatBilingualName } from '../utils/hindiTransliteration';
 
 /**
- * DigitBoxes: Table-based digit box container.
- * Uses native <table> and <td> with explicit borders so rendering engines (and html2canvas)
- * NEVER drop borders, clip text, or collapse box widths.
+ * DigitBoxes: Clean, rock-solid code badge (zero flexbox/table nesting so html2canvas NEVER blanks it).
+ * For long numbers (Mobile 10-digit, Aadhaar 12-digit), renders crisp grouped monospace text.
  */
 export function DigitBoxes({
   value,
   count = 1,
-  width = 14,
-  height = 19,
-  fontSize = 11,
+  fontSize = 10.5,
   padWithZero = false,
   style = {}
 }) {
   const digitsOnly = String(value ?? '').replace(/\D/g, '');
-  let padded = '';
-  if (padWithZero) {
-    padded = digitsOnly ? digitsOnly.padStart(count, '0') : ''.padStart(count, '0');
-  } else {
-    padded = digitsOnly.padStart(count, ' ');
+  if (!digitsOnly && !padWithZero) {
+    return <span style={{ color: '#94a3b8', fontSize: '10px' }}>—</span>;
   }
-  const chars = padded.slice(-count).split('');
+
+  // Mobile (10 digits) or Aadhaar (12 digits): render clean readable monospace text without tiny boxes
+  if (count === 10) {
+    return (
+      <span style={{ fontFamily: "'JetBrains Mono', 'Consolas', monospace", fontSize: `${fontSize}px`, fontWeight: 800, color: '#000000', letterSpacing: '0.3px', ...style }}>
+        {digitsOnly || '—'}
+      </span>
+    );
+  }
+  if (count === 12) {
+    const formatted = digitsOnly.length === 12
+      ? `${digitsOnly.slice(0, 4)} ${digitsOnly.slice(4, 8)} ${digitsOnly.slice(8, 12)}`
+      : digitsOnly;
+    return (
+      <span style={{ fontFamily: "'JetBrains Mono', 'Consolas', monospace", fontSize: `${fontSize}px`, fontWeight: 800, color: '#000000', letterSpacing: '0.2px', ...style }}>
+        {formatted || '—'}
+      </span>
+    );
+  }
+
+  const displayVal = padWithZero
+    ? (digitsOnly ? digitsOnly.padStart(count, '0') : '0'.repeat(count)).slice(-count)
+    : digitsOnly.slice(-count);
 
   return (
-    <table
+    <span
       style={{
-        display: 'inline-table',
-        borderCollapse: 'collapse',
-        border: '1.5px solid #000000',
+        display: 'inline-block',
+        border: '1px solid #334155',
+        borderRadius: '2px',
         backgroundColor: '#ffffff',
+        padding: '1px 5px',
+        fontFamily: "'JetBrains Mono', 'Consolas', monospace",
+        fontSize: `${fontSize}px`,
+        fontWeight: 800,
+        lineHeight: 1.15,
+        color: '#000000',
         verticalAlign: 'middle',
-        margin: '0 1px',
-        padding: 0,
         ...style
       }}
     >
-      <tbody>
-        <tr>
-          {chars.map((ch, i) => (
-            <td
-              key={i}
-              style={{
-                width: `${width}px`,
-                height: `${height}px`,
-                minWidth: `${width}px`,
-                maxWidth: `${width}px`,
-                textAlign: 'center',
-                verticalAlign: 'middle',
-                fontSize: `${fontSize}px`,
-                fontWeight: '900',
-                fontFamily: "'JetBrains Mono', 'Consolas', monospace",
-                color: '#000000',
-                borderRight: i === chars.length - 1 ? 'none' : '1px solid #475569',
-                padding: 0,
-                lineHeight: `${height}px`,
-                boxSizing: 'border-box'
-              }}
-            >
-              {ch && ch.trim() ? ch : '\u00A0'}
-            </td>
-          ))}
-        </tr>
-      </tbody>
-    </table>
+      {displayVal}
+    </span>
   );
 }
 
 /**
- * SingleBox: Single code box (1 digit or dash) with guaranteed center alignment
+ * SingleBox: Clean single-code bordered badge (plain inline-block span, 100% html2canvas-safe)
  */
 export function SingleBox({ value, emptyDash = true, style = {} }) {
-  const val = value !== undefined && value !== null && value !== '' ? String(value) : (emptyDash ? '—' : '\u00A0');
+  const hasVal = value !== undefined && value !== null && value !== '';
+  if (!hasVal && emptyDash) {
+    return <span style={{ color: '#94a3b8', fontSize: '10.5px' }}>—</span>;
+  }
+  const val = hasVal ? String(value) : '\u00A0';
   return (
-    <table
+    <span
       style={{
-        display: 'inline-table',
-        borderCollapse: 'collapse',
-        border: '1.5px solid #000000',
+        display: 'inline-block',
+        border: '1px solid #334155',
+        borderRadius: '2px',
         backgroundColor: '#ffffff',
+        padding: '1px 5px',
+        minWidth: '18px',
+        textAlign: 'center',
+        fontFamily: "'JetBrains Mono', 'Consolas', monospace",
+        fontSize: '10.5px',
+        fontWeight: 800,
+        lineHeight: 1.15,
+        color: '#000000',
         verticalAlign: 'middle',
-        margin: '0 auto',
-        padding: 0,
         ...style
       }}
     >
-      <tbody>
-        <tr>
-          <td
-            style={{
-              width: '19px',
-              height: '19px',
-              minWidth: '19px',
-              maxWidth: '19px',
-              textAlign: 'center',
-              verticalAlign: 'middle',
-              fontSize: '11px',
-              fontWeight: '900',
-              fontFamily: "'JetBrains Mono', 'Consolas', monospace",
-              color: '#000000',
-              padding: 0,
-              lineHeight: '19px',
-              boxSizing: 'border-box'
-            }}
-          >
-            {val}
-          </td>
-        </tr>
-      </tbody>
-    </table>
+      {val}
+    </span>
   );
 }
 
 /**
- * DateBoxes: DD MM YYYY date boxes matching official schedule
+ * DateBoxes: Clean DD/MM/YYYY date display
  */
 export function DateBoxes({ dobString }) {
-  if (!dobString) {
-    return null;
-  }
+  if (!dobString) return null;
   const clean = String(dobString).trim();
-  let day = '', month = '', year = '';
-  if (clean.includes('/')) {
-    const parts = clean.split('/');
-    day = (parts[0] || '').padStart(2, '0');
-    month = (parts[1] || '').padStart(2, '0');
-    year = (parts[2] || '').padStart(4, '0');
-  } else if (clean.includes('-')) {
+  let formatted = clean;
+  if (clean.includes('-')) {
     const parts = clean.split('-');
     if (parts[0].length === 4) {
-      // YYYY-MM-DD
-      year = parts[0];
-      month = (parts[1] || '').padStart(2, '0');
-      day = (parts[2] || '').padStart(2, '0');
+      formatted = `${parts[2]}/${parts[1]}/${parts[0]}`;
     } else {
-      // DD-MM-YYYY
-      day = (parts[0] || '').padStart(2, '0');
-      month = (parts[1] || '').padStart(2, '0');
-      year = (parts[2] || '').padStart(4, '0');
+      formatted = `${parts[0]}/${parts[1]}/${parts[2]}`;
     }
-  } else {
-    const digits = clean.replace(/\D/g, '');
-    if (digits.length === 8) {
-      return <DigitBoxes value={digits} count={8} width={11.5} height={16} fontSize={10} padWithZero={true} />;
-    }
-    return null;
   }
-  return <DigitBoxes value={`${day}${month}${year}`} count={8} width={11.5} height={16} fontSize={10} padWithZero={true} />;
+  return (
+    <span style={{ fontFamily: "'JetBrains Mono', 'Consolas', monospace", fontSize: '9.5px', fontWeight: 800, color: '#0f172a', display: 'block', lineHeight: 1.1 }}>
+      {formatted}
+    </span>
+  );
 }
 
 /**
@@ -189,20 +156,21 @@ export const CompactHouseholdSheet = memo(function CompactHouseholdSheet({
       className="compact-proforma-sheet"
       style={{
         width: '1360px',
-        minHeight: '960px',
-        maxHeight: '962px',
+        minWidth: '1360px',
+        maxWidth: '1360px',
+        minHeight: '962px',
+        height: 'auto',
         backgroundColor: isDraft ? '#fff8f8' : '#ffffff',
         color: '#000000',
         padding: '10px 14px',
-        margin: '0 auto',
+        margin: '0',
         position: 'relative',
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
         boxSizing: 'border-box',
-        overflow: 'hidden',
         border: isDraft ? '2.5px solid #dc2626' : '2px solid #000000',
-        fontFamily: "'Noto Sans Devanagari', 'Hind', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"
+        fontFamily: "'Noto Sans Devanagari', 'Hind', 'Nirmala UI', 'Mangal', system-ui, -apple-system, sans-serif"
       }}
     >
       {/* Draft Background Watermark */}
@@ -415,10 +383,15 @@ export const CompactHouseholdSheet = memo(function CompactHouseholdSheet({
               members.map((m, idx) => {
                 const rowNum = m.serial_no || idx + 1;
                 const bName = formatBilingualName(m.q1_name);
-                const relLabel = RELATIONSHIP_CODES.find((r) => r.code === Number(m.q2_relationship))?.label?.replace(/^\d+\s*-\s*/, '') || '—';
+                const rawRel = RELATIONSHIP_CODES.find((r) => r.code === Number(m.q2_relationship))?.label || '';
+                const relLabel = rawRel
+                  .replace(/^\d+\s*-\s*/, '')
+                  .replace(/\s*\([^)]*\)/g, '')
+                  .split(' - ')[0]
+                  .trim() || '—';
 
                 return (
-                  <tr key={m.local_id || idx} style={{ height: '32px', borderBottom: '1px solid #cbd5e1', fontSize: '11px', backgroundColor: idx % 2 === 1 ? '#f8fafc' : '#ffffff' }}>
+                  <tr key={m.local_id || idx} style={{ height: '29px', borderBottom: '1px solid #cbd5e1', fontSize: '11px', backgroundColor: idx % 2 === 1 ? '#f8fafc' : '#ffffff' }}>
                     {/* S.No */}
                     <td style={{ borderRight: '1px solid #64748b', fontWeight: 900, backgroundColor: '#f1f5f9', fontFamily: 'monospace', fontSize: '11px' }}>
                       {rowNum}
@@ -451,8 +424,8 @@ export const CompactHouseholdSheet = memo(function CompactHouseholdSheet({
 
                     {/* Q.4 DOB & Age */}
                     <td style={{ borderRight: '1px solid #64748b', padding: '2px' }}>
-                      {m.q4a_dob ? <DateBoxes dobString={m.q4a_dob} /> : <span style={{ fontSize: '10px', color: '#94a3b8' }}>—</span>}
-                      <div style={{ lineHeight: 1.1, marginTop: '2px', fontSize: '11px' }}>
+                      {m.q4a_dob && <DateBoxes dobString={m.q4a_dob} />}
+                      <div style={{ lineHeight: 1.1, marginTop: m.q4a_dob ? '1px' : '0', fontSize: '10.5px' }}>
                         <span style={{ fontWeight: 700, color: '#64748b' }}>आयु: </span>
                         <span style={{ fontFamily: 'monospace', fontWeight: 900, color: '#000000' }}>{m.q4b_age ?? '—'}</span>
                       </div>
@@ -539,9 +512,11 @@ export const CompactHouseholdSheet = memo(function CompactHouseholdSheet({
                     </td>
 
                     {/* Q.15 Literacy */}
-                    <td style={{ borderRight: '1px solid #64748b', padding: '2px' }}>
-                      <span style={{ fontSize: '10px', fontWeight: 800 }}>क:</span><SingleBox value={m.q15a_literacy} style={{ width: '16px', height: '16px', lineHeight: '16px', fontSize: '10px' }} />
-                      <span style={{ fontSize: '10px', fontWeight: 800, marginLeft: '2px' }}>ख:</span><SingleBox value={m.q15b_digital_literate} style={{ width: '16px', height: '16px', lineHeight: '16px', fontSize: '10px' }} />
+                    <td style={{ borderRight: '1px solid #64748b', padding: '2px', whiteSpace: 'nowrap' }}>
+                      <span style={{ fontSize: '9.5px', fontWeight: 800 }}>क:</span>
+                      <SingleBox value={m.q15a_literacy} style={{ padding: '0 3px', minWidth: '14px', fontSize: '9.5px', marginRight: '3px' }} />
+                      <span style={{ fontSize: '9.5px', fontWeight: 800 }}>ख:</span>
+                      <SingleBox value={m.q15b_digital_literate} style={{ padding: '0 3px', minWidth: '14px', fontSize: '9.5px' }} />
                     </td>
 
                     {/* Q.16 Education Status */}
@@ -585,29 +560,29 @@ export const CompactHouseholdSheet = memo(function CompactHouseholdSheet({
 
         <table style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse', textAlign: 'center', border: '1.5px solid #000000' }}>
           <colgroup>
-            <col style={{ width: '32px' }} />
-            <col style={{ width: '145px' }} />
-            <col style={{ width: '42px' }} />
-            <col style={{ width: '42px' }} />
-            <col style={{ width: '85px' }} />
-            <col style={{ width: '85px' }} />
-            <col style={{ width: '38px' }} />
-            <col style={{ width: '38px' }} />
-            <col style={{ width: '38px' }} />
-            <col style={{ width: '62px' }} />
-            <col style={{ width: '90px' }} />
-            <col style={{ width: '90px' }} />
-            <col style={{ width: '38px' }} />
-            <col style={{ width: '42px' }} />
-            <col style={{ width: '90px' }} />
-            <col style={{ width: '75px' }} />
-            <col style={{ width: '38px' }} />
-            <col style={{ width: '38px' }} />
-            <col style={{ width: '110px' }} />
-            <col style={{ width: '120px' }} />
-            <col style={{ width: '38px' }} />
-            <col style={{ width: '38px' }} />
-            <col style={{ width: '38px' }} />
+            <col style={{ width: '28px' }} />
+            <col style={{ width: '130px' }} />
+            <col style={{ width: '36px' }} />
+            <col style={{ width: '36px' }} />
+            <col style={{ width: '78px' }} />
+            <col style={{ width: '78px' }} />
+            <col style={{ width: '34px' }} />
+            <col style={{ width: '36px' }} />
+            <col style={{ width: '34px' }} />
+            <col style={{ width: '56px' }} />
+            <col style={{ width: '84px' }} />
+            <col style={{ width: '84px' }} />
+            <col style={{ width: '34px' }} />
+            <col style={{ width: '36px' }} />
+            <col style={{ width: '76px' }} />
+            <col style={{ width: '64px' }} />
+            <col style={{ width: '34px' }} />
+            <col style={{ width: '34px' }} />
+            <col style={{ width: '92px' }} />
+            <col style={{ width: '112px' }} />
+            <col style={{ width: '34px' }} />
+            <col style={{ width: '34px' }} />
+            <col style={{ width: '34px' }} />
           </colgroup>
           <thead>
             <tr style={{ backgroundColor: '#e2e8f0', borderBottom: '1.5px solid #000000', fontWeight: 900, fontSize: '10px', color: '#000000', height: '28px' }}>
@@ -650,7 +625,7 @@ export const CompactHouseholdSheet = memo(function CompactHouseholdSheet({
                 const memAge = Number(m.q4b_age) || 0;
 
                 return (
-                  <tr key={m.local_id || idx} style={{ height: '32px', borderBottom: '1px solid #cbd5e1', fontSize: '11px', backgroundColor: idx % 2 === 1 ? '#f8fafc' : '#ffffff' }}>
+                  <tr key={m.local_id || idx} style={{ height: '29px', borderBottom: '1px solid #cbd5e1', fontSize: '10.5px', backgroundColor: idx % 2 === 1 ? '#f8fafc' : '#ffffff' }}>
                     {/* S.No */}
                     <td style={{ borderRight: '1px solid #64748b', fontWeight: 900, backgroundColor: '#f1f5f9', fontFamily: 'monospace', fontSize: '11px' }}>
                       {rowNum}
