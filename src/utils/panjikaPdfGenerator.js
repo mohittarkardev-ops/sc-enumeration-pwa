@@ -51,6 +51,7 @@ export async function generatePanjikaPdf({
       renderQueue.push({
         household: h,
         chunkMembers: chunks[cIdx],
+        allMembers: mems,
         chunkIndex: cIdx,
         totalChunks: chunks.length,
         householdIndex: hIdx + 1,
@@ -123,6 +124,7 @@ export async function generatePanjikaPdf({
           React.createElement(CompactHouseholdSheet, {
             household: item.household,
             members: item.chunkMembers,
+            allMembers: item.allMembers,
             settings: settings,
             chunkIndex: item.chunkIndex,
             totalChunks: item.totalChunks

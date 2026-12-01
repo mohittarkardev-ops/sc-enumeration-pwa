@@ -15,6 +15,12 @@ import {
   MIGRATION_REASON_CODES
 } from '../constants/censusCodes';
 import { formatBilingualName } from '../utils/hindiTransliteration';
+import {
+  getParentDisplayInfo,
+  getBirthplaceDisplay,
+  getLastResidenceDisplay,
+  getOtherLanguagesText
+} from '../utils/memberDisplayHelpers';
 
 /**
  * DigitBoxes: Clean, rock-solid code badge (zero flexbox/table nesting so html2canvas NEVER blanks it).
@@ -141,15 +147,17 @@ export function DateBoxes({ dobString }) {
 export const CompactHouseholdSheet = memo(function CompactHouseholdSheet({
   household,
   members = [],
+  allMembers = null,
   settings,
   chunkIndex = 0,
   totalChunks = 1
 }) {
   if (!household) return null;
 
+  const fullMembersList = allMembers || members;
   const isDraft = household.status === 'draft';
   const isSelfEnumerated = Boolean(household.is_self_enumerated);
-  const headName = household.head_name || (members[0] ? members[0].q1_name : 'अज्ञात');
+  const headName = household.head_name || (fullMembersList[0] ? fullMembersList[0].q1_name : 'अज्ञात');
 
   return (
     <div
@@ -466,50 +474,107 @@ export const CompactHouseholdSheet = memo(function CompactHouseholdSheet({
                     </td>
 
                     {/* Q.10 Caste / Category */}
-                    <td style={{ borderRight: '1px solid #64748b', textAlign: 'left', padding: '2px 6px' }}>
-                      <span style={{ fontWeight: 800, fontSize: '11px', color: '#000000', display: 'block', lineHeight: 1.2 }}>
+                    <td style={{ borderRight: '1px solid #64748b', textAlign: 'left', padding: '2px 5px', verticalAlign: 'top' }}>
+                      <span style={{ fontWeight: 800, fontSize: '10.5px', color: '#000000', display: 'block', lineHeight: 1.2 }}>
                         {m.q10a_sc_st === 1 ? 'SC' : m.q10a_sc_st === 2 ? 'ST' : 'सामान्य'}
                         {m.q10c_caste_name ? ` (${m.q10c_caste_name})` : ''}
                       </span>
-                    </td>
-
-                    {/* Q.11 Father Details */}
-                    <td style={{ borderRight: '1px solid #64748b', textAlign: 'left', padding: '2px 6px' }}>
-                      {m.q11_father_in_hh && m.q11_father_serial_no ? (
-                        <span style={{ fontWeight: 900, fontSize: '11px', color: '#1e3a8a' }}>क्र. #{m.q11_father_serial_no}</span>
-                      ) : (
-                        <span style={{ fontWeight: 700, fontSize: '11px', color: '#000000', display: 'block' }}>
-                          {m.q11_father_name || '—'}
+                      {m.q10b_caste_code && (
+                        <span style={{ fontSize: '9px', fontWeight: 700, color: '#475569', fontFamily: 'monospace', display: 'block', lineHeight: 1.1 }}>
+                          कोड: {m.q10b_caste_code}
                         </span>
                       )}
                     </td>
 
-                    {/* Q.12 Mother Details */}
-                    <td style={{ borderRight: '1px solid #64748b', textAlign: 'left', padding: '2px 6px' }}>
-                      {m.q12_mother_in_hh && m.q12_mother_serial_no ? (
-                        <span style={{ fontWeight: 900, fontSize: '11px', color: '#1e3a8a' }}>क्र. #{m.q12_mother_serial_no}</span>
-                      ) : (
-                        <span style={{ fontWeight: 700, fontSize: '11px', color: '#000000', display: 'block' }}>
-                          {m.q12_mother_name || '—'}
-                        </span>
-                      )}
+                    {/* Q.11 Father Details (Full Name, Status, DOB, State/District/Village) */}
+                    <td style={{ borderRight: '1px solid #64748b', textAlign: 'left', padding: '2px 5px', verticalAlign: 'top' }}>
+                      {(() => {
+                        const f = getParentDisplayInfo(m, 'father', fullMembersList);
+                        return (
+                          <div>
+                            {f.inHh && f.serialNo ? (
+                              <span style={{ fontWeight: 900, fontSize: '10.5px', color: '#1e3a8a', display: 'block', lineHeight: 1.2 }}>
+                                क्र. #{f.serialNo}{f.name ? ` (${f.name})` : ''}
+                              </span>
+                            ) : (
+                              <span style={{ fontWeight: 800, fontSize: '10.5px', color: '#000000', display: 'block', lineHeight: 1.2 }}>
+                                {f.name || '—'}
+                                {f.name && f.aliveLabel ? (
+                                  <span style={{ fontWeight: 700, fontSize: '9px', color: f.aliveLabel === 'जीवित' ? '#15803d' : '#64748b' }}> ({f.aliveLabel})</span>
+                                ) : null}
+                              </span>
+                            )}
+                            {f.fullAddress && (
+                              <span style={{ fontSize: '8.8px', fontWeight: 700, color: '#334155', display: 'block', lineHeight: 1.15, marginTop: '1px' }}>
+                                {f.fullAddress}
+                              </span>
+                            )}
+                            {f.dob && (
+                              <span style={{ fontSize: '8.5px', fontWeight: 700, color: '#64748b', fontFamily: 'monospace', display: 'block', lineHeight: 1.1 }}>
+                                जन्म: {f.dob}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </td>
+
+                    {/* Q.12 Mother Details (Full Name, Status, DOB, State/District/Village) */}
+                    <td style={{ borderRight: '1px solid #64748b', textAlign: 'left', padding: '2px 5px', verticalAlign: 'top' }}>
+                      {(() => {
+                        const mo = getParentDisplayInfo(m, 'mother', fullMembersList);
+                        return (
+                          <div>
+                            {mo.inHh && mo.serialNo ? (
+                              <span style={{ fontWeight: 900, fontSize: '10.5px', color: '#1e3a8a', display: 'block', lineHeight: 1.2 }}>
+                                क्र. #{mo.serialNo}{mo.name ? ` (${mo.name})` : ''}
+                              </span>
+                            ) : (
+                              <span style={{ fontWeight: 800, fontSize: '10.5px', color: '#000000', display: 'block', lineHeight: 1.2 }}>
+                                {mo.name || '—'}
+                                {mo.name && mo.aliveLabel ? (
+                                  <span style={{ fontWeight: 700, fontSize: '9px', color: mo.aliveLabel === 'जीवित' ? '#15803d' : '#64748b' }}> ({mo.aliveLabel})</span>
+                                ) : null}
+                              </span>
+                            )}
+                            {mo.fullAddress && (
+                              <span style={{ fontSize: '8.8px', fontWeight: 700, color: '#334155', display: 'block', lineHeight: 1.15, marginTop: '1px' }}>
+                                {mo.fullAddress}
+                              </span>
+                            )}
+                            {mo.dob && (
+                              <span style={{ fontSize: '8.5px', fontWeight: 700, color: '#64748b', fontFamily: 'monospace', display: 'block', lineHeight: 1.1 }}>
+                                जन्म: {mo.dob}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
 
                     {/* Q.13 Disability */}
                     <td style={{ borderRight: '1px solid #64748b', padding: '2px' }}>
                       <SingleBox value={m.q13a_disabled} />
-                      {m.q13a_disabled === 1 && m.q13b_disability_types?.[0] && (
-                        <span style={{ fontSize: '9px', fontWeight: 800, color: '#1e3a8a', fontFamily: 'monospace', marginLeft: '2px' }}>
-                          [{m.q13b_disability_types[0]}]
+                      {m.q13a_disabled === 1 && Array.isArray(m.q13b_disability_types) && m.q13b_disability_types.length > 0 && (
+                        <span style={{ fontSize: '8.5px', fontWeight: 800, color: '#1e3a8a', fontFamily: 'monospace', display: 'block', marginTop: '1px' }}>
+                          [{m.q13b_disability_types.join(',')}]
                         </span>
                       )}
                     </td>
 
                     {/* Q.14 Languages */}
                     <td style={{ borderRight: '1px solid #64748b', padding: '2px 4px' }}>
-                      <span style={{ fontWeight: 800, fontSize: '11px', color: '#000000', display: 'block' }}>
+                      <span style={{ fontWeight: 800, fontSize: '10.5px', color: '#000000', display: 'block', lineHeight: 1.2 }}>
                         {m.q14a_mother_tongue || 'हिन्दी'}
                       </span>
+                      {(() => {
+                        const otherL = getOtherLanguagesText(m);
+                        return otherL ? (
+                          <span style={{ fontSize: '8.5px', fontWeight: 700, color: '#475569', display: 'block', lineHeight: 1.15 }}>
+                            +{otherL}
+                          </span>
+                        ) : null;
+                      })()}
                     </td>
 
                     {/* Q.15 Literacy */}
@@ -687,38 +752,48 @@ export const CompactHouseholdSheet = memo(function CompactHouseholdSheet({
                     </td>
 
                     {/* Q.25 Commute */}
-                    <td style={{ borderRight: '1px solid #64748b', padding: '2px', fontSize: '10.5px', fontWeight: 800 }}>
+                    <td style={{ borderRight: '1px solid #64748b', padding: '2px', fontSize: '10px', fontWeight: 800 }}>
                       {m.q18_work_last_year <= 3 ? (
-                        <span>{m.q25a_travel_distance_km || 0}km/{m.q25c_travel_mode || '—'}</span>
+                        <div>
+                          <span>{m.q25a_travel_distance_km || 0}km/{m.q25c_travel_mode || '—'}</span>
+                          {m.q25b_travel_time_min ? (
+                            <span style={{ display: 'block', fontSize: '8.5px', color: '#475569' }}>{m.q25b_travel_time_min} मिनट</span>
+                          ) : null}
+                        </div>
                       ) : (
                         <span style={{ color: '#cbd5e1' }}>—</span>
                       )}
                     </td>
 
-                    {/* Q.26 Birth Place */}
-                    <td style={{ borderRight: '1px solid #64748b', textAlign: 'left', padding: '2px 4px' }}>
-                      {m.q26_birth_place_type === 'here' ? (
-                        <span style={{ fontWeight: 900, color: '#065f46', fontSize: '11px', display: 'block' }}>
-                          {m.q26_birth_village ? `${m.q26_birth_village}` : 'यहीं [✓]'}
-                        </span>
-                      ) : (
-                        <span style={{ fontWeight: 700, fontSize: '10.5px', color: '#000000', display: 'block' }}>
-                          {m.q26_birth_place_details || 'अन्यत्र'}
-                        </span>
-                      )}
+                    {/* Q.26 Birth Place (Full Village, District, State) */}
+                    <td style={{ borderRight: '1px solid #64748b', textAlign: 'left', padding: '2px 4px', verticalAlign: 'top' }}>
+                      {(() => {
+                        const bp = getBirthplaceDisplay(m);
+                        return (
+                          <span style={{ fontWeight: bp.isHere ? 800 : 700, color: bp.isHere ? '#065f46' : '#000000', fontSize: '9.5px', display: 'block', lineHeight: 1.2 }}>
+                            {bp.text}
+                          </span>
+                        );
+                      })()}
                     </td>
 
-                    {/* Q.27 Last Residence */}
-                    <td style={{ borderRight: '1px solid #64748b', textAlign: 'left', padding: '2px 4px' }}>
-                      {m.q27_last_residence_type === 'here' ? (
-                        <span style={{ fontWeight: 900, color: '#065f46', fontSize: '11px', display: 'block' }}>
-                          {m.q27_last_residence_village ? `${m.q27_last_residence_village}` : 'यहीं [✓]'}
-                        </span>
-                      ) : (
-                        <span style={{ fontWeight: 700, fontSize: '10.5px', color: '#000000', display: 'block' }}>
-                          {m.q27_last_residence_details || 'अन्यत्र'}
-                        </span>
-                      )}
+                    {/* Q.27 Last Residence (Full Village, District, State) */}
+                    <td style={{ borderRight: '1px solid #64748b', textAlign: 'left', padding: '2px 4px', verticalAlign: 'top' }}>
+                      {(() => {
+                        const lr = getLastResidenceDisplay(m);
+                        return (
+                          <div>
+                            <span style={{ fontWeight: lr.isHere ? 800 : 700, color: lr.isHere ? '#065f46' : '#000000', fontSize: '9.5px', display: 'block', lineHeight: 1.2 }}>
+                              {lr.text}
+                            </span>
+                            {lr.ruralUrban && (
+                              <span style={{ fontSize: '8.5px', fontWeight: 700, color: '#475569', display: 'block', lineHeight: 1.1 }}>
+                                ({lr.ruralUrban})
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
 
                     {/* Q.28 Migration Reason */}
@@ -757,6 +832,11 @@ export const CompactHouseholdSheet = memo(function CompactHouseholdSheet({
                     {/* Q.34 Covid */}
                     <td style={{ borderRight: '1px solid #64748b', padding: '2px' }}>
                       <SingleBox value={m.q34a_covid_vaccinated || 1} />
+                      {Number(m.q34a_covid_vaccinated || 1) === 1 && m.q34b_covid_vaccine_place && (
+                        <span style={{ fontSize: '7.5px', fontWeight: 700, color: '#475569', display: 'block', lineHeight: 1.1, marginTop: '1px' }}>
+                          {m.q34b_covid_vaccine_place}
+                        </span>
+                      )}
                     </td>
 
                     {/* Q.35 Bank */}
@@ -785,11 +865,21 @@ export const CompactHouseholdSheet = memo(function CompactHouseholdSheet({
                     {/* Q.38 EPIC */}
                     <td style={{ borderRight: '1px solid #64748b', padding: '2px' }}>
                       <SingleBox value={memAge >= 18 ? (m.q38_voter_id_epic && m.q38_voter_id_epic !== 'नहीं' ? '1' : '2') : '2'} />
+                      {memAge >= 18 && m.q38_voter_id_epic && !['नहीं', 'हाँ', 'Yes', 'No'].includes(m.q38_voter_id_epic) && (
+                        <span style={{ fontSize: '7px', fontFamily: 'monospace', fontWeight: 700, color: '#334155', display: 'block', lineHeight: 1.05, marginTop: '1px', wordBreak: 'break-all' }}>
+                          {m.q38_voter_id_epic}
+                        </span>
+                      )}
                     </td>
 
                     {/* Q.39 Passport */}
                     <td style={{ borderRight: '1px solid #64748b', padding: '2px' }}>
                       <SingleBox value={m.q39_passport_number && m.q39_passport_number !== 'नहीं' ? '1' : '2'} />
+                      {m.q39_passport_number && !['नहीं', 'हाँ', 'Yes', 'No'].includes(m.q39_passport_number) && (
+                        <span style={{ fontSize: '7px', fontFamily: 'monospace', fontWeight: 700, color: '#334155', display: 'block', lineHeight: 1.05, marginTop: '1px', wordBreak: 'break-all' }}>
+                          {m.q39_passport_number}
+                        </span>
+                      )}
                     </td>
 
                     {/* Q.40 DL */}

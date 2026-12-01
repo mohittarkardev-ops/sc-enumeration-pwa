@@ -47,6 +47,11 @@ import {
   MIGRATION_REASON_CODES
 } from '../constants/censusCodes';
 import { formatBilingualName, transliterateEnglishToHindi } from '../utils/hindiTransliteration';
+import {
+  getParentDisplayInfo,
+  getBirthplaceDisplay,
+  getLastResidenceDisplay
+} from '../utils/memberDisplayHelpers';
 
 /**
  * DigitBoxes: Official Census digit / character boxes matching the paper proforma
@@ -413,51 +418,77 @@ const HouseholdProformaSheet = memo(function HouseholdProformaSheet({
                     </td>
 
                     {/* Q.11 Father Details */}
-                    <td className="border-r border-slate-700 p-1 text-[9.5px]">
-                      {m.q11_father_in_hh && m.q11_father_serial_no ? (
-                        <div>
-                          <span className="text-[8.5px] font-bold text-blue-900">परिवार में क्र.</span>
-                          <DigitBoxes value={m.q11_father_serial_no} count={2} className="block mt-0.5 mx-auto" />
-                        </div>
-                      ) : (
-                        <div>
-                          <span className="truncate block max-w-[85px] font-bold mx-auto">{m.q11_father_name || '—'}</span>
-                          {m.q11_father_name && (
-                            <span className="text-[8px] text-slate-500 block">
-                              {m.q11_father_alive === true ? 'जीवित' : m.q11_father_alive === false ? 'दिवंगत' : '—'}
-                            </span>
-                          )}
-                          {(m.q11_father_birth_village || m.q11_father_birthplace) && (
-                            <span className="text-[7.5px] text-slate-600 truncate block max-w-[85px] mx-auto" title={m.q11_father_birthplace || m.q11_father_birth_village}>
-                              {m.q11_father_birth_village || m.q11_father_birthplace}
-                            </span>
-                          )}
-                        </div>
-                      )}
+                    <td className="border-r border-slate-700 p-1 text-[9.5px] text-left align-top min-w-[115px]">
+                      {(() => {
+                        const f = getParentDisplayInfo(m, 'father', members);
+                        return (
+                          <div className="space-y-0.5">
+                            {f.inHh && f.serialNo ? (
+                              <div>
+                                <span className="text-[8.5px] font-bold text-blue-900 block">
+                                  परिवार में क्र. #{f.serialNo}{f.name ? ` (${f.name})` : ''}
+                                </span>
+                              </div>
+                            ) : (
+                              <div>
+                                <span className="font-bold text-slate-900 block leading-tight">{f.name || '—'}</span>
+                                {f.name && f.aliveLabel && (
+                                  <span className={`text-[8px] font-bold block ${f.aliveLabel === 'जीवित' ? 'text-emerald-700' : 'text-slate-500'}`}>
+                                    ({f.aliveLabel})
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            {f.fullAddress && (
+                              <span className="text-[8px] text-slate-700 font-semibold block leading-tight">
+                                {f.fullAddress}
+                              </span>
+                            )}
+                            {f.dob && (
+                              <span className="text-[7.5px] text-slate-500 font-mono block">
+                                जन्म: {f.dob}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
 
                     {/* Q.12 Mother Details */}
-                    <td className="border-r border-slate-700 p-1 text-[9.5px]">
-                      {m.q12_mother_in_hh && m.q12_mother_serial_no ? (
-                        <div>
-                          <span className="text-[8.5px] font-bold text-blue-900">परिवार में क्र.</span>
-                          <DigitBoxes value={m.q12_mother_serial_no} count={2} className="block mt-0.5 mx-auto" />
-                        </div>
-                      ) : (
-                        <div>
-                          <span className="truncate block max-w-[85px] font-bold mx-auto">{m.q12_mother_name || '—'}</span>
-                          {m.q12_mother_name && (
-                            <span className="text-[8px] text-slate-500 block">
-                              {m.q12_mother_alive === true ? 'जीवित' : m.q12_mother_alive === false ? 'दिवंगत' : '—'}
-                            </span>
-                          )}
-                          {(m.q12_mother_birth_village || m.q12_mother_birthplace) && (
-                            <span className="text-[7.5px] text-slate-600 truncate block max-w-[85px] mx-auto" title={m.q12_mother_birthplace || m.q12_mother_birth_village}>
-                              {m.q12_mother_birth_village || m.q12_mother_birthplace}
-                            </span>
-                          )}
-                        </div>
-                      )}
+                    <td className="border-r border-slate-700 p-1 text-[9.5px] text-left align-top min-w-[115px]">
+                      {(() => {
+                        const mo = getParentDisplayInfo(m, 'mother', members);
+                        return (
+                          <div className="space-y-0.5">
+                            {mo.inHh && mo.serialNo ? (
+                              <div>
+                                <span className="text-[8.5px] font-bold text-blue-900 block">
+                                  परिवार में क्र. #{mo.serialNo}{mo.name ? ` (${mo.name})` : ''}
+                                </span>
+                              </div>
+                            ) : (
+                              <div>
+                                <span className="font-bold text-slate-900 block leading-tight">{mo.name || '—'}</span>
+                                {mo.name && mo.aliveLabel && (
+                                  <span className={`text-[8px] font-bold block ${mo.aliveLabel === 'जीवित' ? 'text-emerald-700' : 'text-slate-500'}`}>
+                                    ({mo.aliveLabel})
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            {mo.fullAddress && (
+                              <span className="text-[8px] text-slate-700 font-semibold block leading-tight">
+                                {mo.fullAddress}
+                              </span>
+                            )}
+                            {mo.dob && (
+                              <span className="text-[7.5px] text-slate-500 font-mono block">
+                                जन्म: {mo.dob}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
 
                     {/* Q.13 Disability */}
@@ -671,25 +702,32 @@ const HouseholdProformaSheet = memo(function HouseholdProformaSheet({
                     </td>
 
                     {/* Q.26 Birth Place */}
-                    <td className="border-r border-slate-700 p-1 text-[9.5px]">
-                      {m.q26_birth_place_type === 'here' ? (
-                        <span className="font-bold text-emerald-800" title={m.q26_birth_village || 'यहीं'}>
-                          {m.q26_birth_village ? `${m.q26_birth_village} [✓]` : 'यहीं [✓]'}
-                        </span>
-                      ) : (
-                        <span className="truncate block max-w-[75px]">{m.q26_birth_place_details || 'अन्यत्र'}</span>
-                      )}
+                    <td className="border-r border-slate-700 p-1 text-[9px] text-left align-top min-w-[90px]">
+                      {(() => {
+                        const bp = getBirthplaceDisplay(m);
+                        return (
+                          <span className={`block leading-tight ${bp.isHere ? 'font-bold text-emerald-800' : 'font-semibold text-slate-900'}`}>
+                            {bp.text}
+                          </span>
+                        );
+                      })()}
                     </td>
 
                     {/* Q.27 Last Residence */}
-                    <td className="border-r border-slate-700 p-1 text-[9.5px]">
-                      {m.q27_last_residence_type === 'here' ? (
-                        <span className="font-bold text-emerald-800" title={m.q27_last_residence_village || 'जन्म से यहीं'}>
-                          {m.q27_last_residence_village ? `${m.q27_last_residence_village} [✓]` : 'यहीं [✓]'}
-                        </span>
-                      ) : (
-                        <span className="truncate block max-w-[75px]">{m.q27_last_residence_details || 'अन्यत्र'}</span>
-                      )}
+                    <td className="border-r border-slate-700 p-1 text-[9px] text-left align-top min-w-[90px]">
+                      {(() => {
+                        const lr = getLastResidenceDisplay(m);
+                        return (
+                          <div>
+                            <span className={`block leading-tight ${lr.isHere ? 'font-bold text-emerald-800' : 'font-semibold text-slate-900'}`}>
+                              {lr.text}
+                            </span>
+                            {lr.ruralUrban && (
+                              <span className="text-[8px] text-slate-600 font-bold block">({lr.ruralUrban})</span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
 
                     {/* Q.28 Migration Reason */}
@@ -707,11 +745,11 @@ const HouseholdProformaSheet = memo(function HouseholdProformaSheet({
                     </td>
 
                     {/* Q.30 Permanent Address */}
-                    <td className="border-r border-slate-700 p-1 text-[9.5px] text-left">
+                    <td className="border-r border-slate-700 p-1 text-[9px] text-left align-top min-w-[90px]">
                       {m.q30_permanent_address_same ? (
                         <span className="font-bold text-slate-700">समान [✓]</span>
                       ) : (
-                        <span className="truncate block max-w-[85px]">{m.q30_permanent_address || '—'}</span>
+                        <span className="block leading-tight font-semibold text-slate-900">{m.q30_permanent_address || '—'}</span>
                       )}
                     </td>
 
@@ -762,11 +800,21 @@ const HouseholdProformaSheet = memo(function HouseholdProformaSheet({
                     {/* Q.38 EPIC */}
                     <td className="border-r border-slate-700 p-1">
                       <SingleBox value={m.q38_voter_id_epic && m.q38_voter_id_epic !== 'नहीं' ? '1' : '2'} />
+                      {m.q38_voter_id_epic && !['नहीं', 'हाँ', 'Yes', 'No'].includes(m.q38_voter_id_epic) && (
+                        <span className="text-[7.5px] font-mono font-bold text-slate-700 block mt-0.5 break-all">
+                          {m.q38_voter_id_epic}
+                        </span>
+                      )}
                     </td>
 
                     {/* Q.39 Passport */}
                     <td className="border-r border-slate-700 p-1">
                       <SingleBox value={m.q39_passport_number && m.q39_passport_number !== 'नहीं' ? '1' : '2'} />
+                      {m.q39_passport_number && !['नहीं', 'हाँ', 'Yes', 'No'].includes(m.q39_passport_number) && (
+                        <span className="text-[7.5px] font-mono font-bold text-slate-700 block mt-0.5 break-all">
+                          {m.q39_passport_number}
+                        </span>
+                      )}
                     </td>
 
                     {/* Q.40 DL */}
@@ -1407,6 +1455,7 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
                         key={`${h.local_id}_chunk_${cIdx}`}
                         household={h}
                         members={chunk}
+                        allMembers={mems}
                         settings={settings}
                         chunkIndex={cIdx}
                         totalChunks={chunks.length}
@@ -1487,6 +1536,7 @@ export default function RegisterBookView({ settings, onBack, isReadOnly = false 
                           key={`${h.local_id}_chunk_${cIdx}`}
                           household={h}
                           members={chunk}
+                          allMembers={mems}
                           settings={settings}
                           chunkIndex={cIdx}
                           totalChunks={chunks.length}
